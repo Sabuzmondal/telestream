@@ -269,6 +269,50 @@
     }
   }
 
+  function getAllPlayableItems() {
+    const byId = new Map();
+    (state.library.movies || []).forEach((m) => byId.set(String(m.id), m));
+    (state.library.shows || []).forEach((s) => {
+      Object.values(s.seasons || {}).forEach((eps) => {
+        (eps || []).forEach((ep) => byId.set(String(ep.id), ep));
+      });
+    });
+    (state.library.recent || []).forEach((r) => {
+      if (!byId.has(String(r.id))) byId.set(String(r.id), r);
+    });
+    return Array.from(byId.values());
+  }
+
+  function getResumeItems(filterType = null) {
+    const progMap = loadProgressMap();
+    return getAllPlayableItems()
+      .filter((i) => !i.is_demo && progMap[String(i.id)] && (!filterType || i.media_type === filterType))
+      .sort((a, b) => (progMap[String(b.id)].updatedAt || 0) - (progMap[String(a.id)].updatedAt || 0));
+  }
+
+  function getShowLatestProgress(show) {
+    const progMap = loadProgressMap();
+    let latest = null;
+    Object.values(show.seasons || {}).forEach((eps) => {
+      (eps || []).forEach((ep) => {
+        const p = progMap[String(ep.id)];
+        if (p && (!latest || (p.updatedAt || 0) > (latest.updatedAt || 0))) {
+          latest = p;
+        }
+      });
+    });
+    return latest;
+  }
+
+  function getEpisodeQueueForItem(ep) {
+    const show = findShowForEpisode(ep);
+    if (!show) return { queue: [], index: -1 };
+    const seasonKeys = Object.keys(show.seasons || {}).sort((a, b) => Number(a) - Number(b));
+    const queue = seasonKeys.flatMap((k) => show.seasons[k] || []);
+    const index = queue.findIndex((x) => String(x.id) === String(ep.id));
+    return { queue, index };
+  }
+
   // ---------- Clean Netflix-Style Cards ----------
   function buildPosterHTML(entry) {
     const [p1, p2] = hashPalette(entry.title);
@@ -277,11 +321,9 @@
       : "";
 
     let progressBar = "";
-    if (entry.id && !entry.seasons) {
-      const prog = getProgress(entry.id);
-      if (prog && prog.pct > 1) {
-        progressBar = `<div class="poster-progress"><div class="poster-progress-bar" style="width:${prog.pct}%"></div></div>`;
-      }
+    const prog = entry.seasons ? getShowLatestProgress(entry) : (entry.id ? getProgress(entry.id) : null);
+    if (prog && prog.pct > 1) {
+      progressBar = `<div class="poster-progress"><div class="poster-progress-bar" style="width:${prog.pct}%"></div></div>`;
     }
 
     const imgUrl = entry.poster_url || entry.thumb_path || "";
@@ -302,11 +344,17 @@
     `;
   }
 
-  function renderMovieCard(item) {
+  function renderMovieCard(item, directResume = false) {
+    const isResume = directResume === true;
     const btn = document.createElement("button");
     btn.className = "media-card";
     btn.type = "button";
-    const metaLine = cleanMetaParts(item, false).join(" · ");
+    const prog = isResume ? getProgress(item.id) : null;
+    const parts = cleanMetaParts(item, false);
+    if (isResume && prog && prog.time > 0) {
+      parts.push(formatClock(prog.time));
+    }
+    const metaLine = parts.join(" · ");
     btn.innerHTML = `
       ${buildPosterHTML(item)}
       <div class="card-info">
@@ -315,6 +363,15 @@
       </div>
     `;
     btn.addEventListener("click", () => {
+      if (isResume) {
+        if (item.media_type === "tv") {
+          const { queue, index } = getEpisodeQueueForItem(item);
+          playItem(item, queue, index);
+        } else {
+          playItem(item);
+        }
+        return;
+      }
       if (item.media_type === "tv") {
         const show = findShowForEpisode(item);
         if (show) {
@@ -536,6 +593,10 @@
 
     if (state.view === "movies") {
       renderGenreFilters(area);
+      const resumeMovies = getResumeItems("movie");
+      if (resumeMovies.length && !state.genre) {
+        area.appendChild(makeShelf("Continue Watching", resumeMovies.map((i) => renderMovieCard(i, true)), "row"));
+      }
       const movies = state.library.movies.filter(matchFilters);
       if (!movies.length) {
         area.innerHTML += `<div class="empty-state"><h3>No movies yet</h3></div>`;
@@ -547,6 +608,10 @@
 
     if (state.view === "shows") {
       renderGenreFilters(area);
+      const resumeEps = getResumeItems("tv");
+      if (resumeEps.length && !state.genre) {
+        area.appendChild(makeShelf("Continue Watching", resumeEps.map((i) => renderMovieCard(i, true)), "row"));
+      }
       const shows = state.library.shows.filter(matchFilters);
       if (!shows.length) {
         area.innerHTML += `<div class="empty-state"><h3>No TV shows yet</h3></div>`;
@@ -563,13 +628,9 @@
     }
 
     // Home view
-    const progMap = loadProgressMap();
-    const resumeItems = state.library.recent
-      .filter((i) => !i.is_demo && progMap[String(i.id)])
-      .sort((a, b) => (progMap[String(b.id)].updatedAt || 0) - (progMap[String(a.id)].updatedAt || 0));
-
+    const resumeItems = getResumeItems();
     if (resumeItems.length) {
-      area.appendChild(makeShelf("Continue Watching", resumeItems.map(renderMovieCard), "row"));
+      area.appendChild(makeShelf("Continue Watching", resumeItems.map((i) => renderMovieCard(i, true)), "row"));
     }
     if (state.library.movies.length) {
       area.appendChild(makeShelf("Movies", state.library.movies.slice(0, 24).map(renderMovieCard), "row", "movies"));
