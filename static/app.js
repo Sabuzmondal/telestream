@@ -1374,7 +1374,19 @@
 
     video.addEventListener("ended", () => {
       syncPlayIcons();
-      saveProgress(state.currentItem, video.duration || 100, video.duration || 100);
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const cur = video.currentTime || 0;
+      // Guard against premature EOF fired by some TV browsers mid-movie
+      if (dur > 60 && cur < dur - 20) {
+        if (state.currentItem) {
+          saveProgress(state.currentItem, cur, dur);
+        }
+        $("player-error-title").textContent = "Playback stopped early";
+        $("player-error-desc").textContent = `Stopped at ${formatClock(cur)} of ${formatClock(dur)}. Tap Retry to resume right where it stopped, or open in VLC App for uninterrupted playback.`;
+        $("player-error").classList.remove("hidden");
+        return;
+      }
+      saveProgress(state.currentItem, dur || 100, dur || 100);
       if (state.currentEpisodeQueue.length && state.currentEpisodeIndex < state.currentEpisodeQueue.length - 1) {
         showOSD("Next episode…");
         setTimeout(playNextEpisode, 1200);

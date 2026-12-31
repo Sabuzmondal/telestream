@@ -411,10 +411,13 @@ class TelegramService:
         pos = start
         total_remaining = end - start + 1
         refreshed = False
+        retries = 0
+        max_retries = 6
 
         while total_remaining > 0:
             aligned_offset = (pos // chunk_size) * chunk_size
             skip = pos - aligned_offset
+            sent_this_pass = 0
 
             try:
                 msg = await self._get_message(client, chat_id, message_id, force_refresh=refreshed)
@@ -441,14 +444,29 @@ class TelegramService:
                     chunk_len = len(chunk)
                     pos += chunk_len
                     total_remaining -= chunk_len
+                    sent_this_pass += chunk_len
 
                     if total_remaining <= 0:
                         return
-                # EOF reached earlier than expected
+
+                # If Telegram closed the stream early while bytes remain, retry from exact pos
+                if sent_this_pass > 0 and total_remaining > 0 and retries < max_retries:
+                    retries += 1
+                    logger.warning(
+                        "Telegram stream paused early at %d (%d bytes left); resuming (retry %d/%d).",
+                        pos,
+                        total_remaining,
+                        retries,
+                        max_retries,
+                    )
+                    refreshed = True
+                    await asyncio.sleep(0.5)
+                    continue
                 return
             except FileReferenceExpiredError:
-                if refreshed:
+                if retries >= max_retries:
                     raise
+                retries += 1
                 logger.info("File reference expired for msg %s; refreshing.", message_id)
                 refreshed = True
                 continue
@@ -460,14 +478,20 @@ class TelegramService:
             except (asyncio.CancelledError, GeneratorExit):
                 return
             except Exception as exc:
-                # If a bot worker can't access an older message, fall back once to user_client
-                if self.user_client and client is not self.user_client:
+                if retries < max_retries:
+                    retries += 1
                     logger.warning(
-                        "Bot worker failed (%s); falling back to user session for msg %s",
+                        "Stream error (%s) at %d; resuming (retry %d/%d).",
                         exc,
-                        message_id,
+                        pos,
+                        retries,
+                        max_retries,
                     )
-                    client = self.user_client
+                    if len(self._stream_clients) > 1:
+                        client = await self._pick_stream_client()
+                    elif self.user_client and client is not self.user_client:
+                        client = self.user_client
                     refreshed = True
+                    await asyncio.sleep(0.75)
                     continue
                 raise
