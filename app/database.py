@@ -48,6 +48,7 @@ class Database:
                     season INTEGER,
                     episode INTEGER,
                     quality TEXT,
+                    language TEXT,
                     codec TEXT,
                     container TEXT,
                     browser_friendly INTEGER NOT NULL DEFAULT 1,
@@ -80,6 +81,10 @@ class Database:
                 )
                 """
             )
+            # Safe migration for existing databases created before `language` column existed
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
+            if "language" not in cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN language TEXT")
             conn.commit()
 
     @staticmethod
@@ -114,7 +119,7 @@ class Database:
                 INSERT INTO media_items (
                     chat_id, message_id, file_name, file_size, mime_type,
                     duration, width, height, media_type, title, year,
-                    season, episode, quality, codec, container,
+                    season, episode, quality, language, codec, container,
                     browser_friendly, compat_note, tmdb_id, poster_url,
                     backdrop_url, overview, rating, genres, caption,
                     is_demo, added_at
@@ -122,7 +127,7 @@ class Database:
                 VALUES (
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
                     ?, ?
@@ -140,6 +145,7 @@ class Database:
                     season=excluded.season,
                     episode=excluded.episode,
                     quality=excluded.quality,
+                    language=excluded.language,
                     codec=excluded.codec,
                     container=excluded.container,
                     browser_friendly=excluded.browser_friendly,
@@ -171,6 +177,7 @@ class Database:
                     data.get("season"),
                     data.get("episode"),
                     data.get("quality"),
+                    data.get("language"),
                     data.get("codec"),
                     data.get("container") or "MP4",
                     1 if data.get("browser_friendly", True) else 0,
@@ -190,6 +197,10 @@ class Database:
                 "SELECT * FROM media_items WHERE chat_id = ? AND message_id = ?",
                 (int(data["chat_id"]), int(data["message_id"])),
             ).fetchone()
+            # Safe migration for existing databases created before `language` column existed
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
+            if "language" not in cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN language TEXT")
             conn.commit()
             return self._row_to_dict(row)
 
@@ -201,6 +212,10 @@ class Database:
     def delete_item(self, item_id: int) -> bool:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM media_items WHERE id = ?", (item_id,))
+            # Safe migration for existing databases created before `language` column existed
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
+            if "language" not in cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN language TEXT")
             conn.commit()
             return cur.rowcount > 0
 
@@ -267,6 +282,8 @@ class Database:
                     "overview": ep.get("overview"),
                     "rating": ep.get("rating"),
                     "genres": ep.get("genres") or [],
+                    "language": ep.get("language"),
+                    "quality": ep.get("quality"),
                     "is_demo": ep.get("is_demo", False),
                     "latest_added_at": ep.get("added_at"),
                     "seasons": {},
@@ -274,7 +291,7 @@ class Database:
                 }
             g = groups[key]
             # Prefer populated metadata from any episode
-            for field in ("poster_url", "backdrop_url", "overview", "rating", "year"):
+            for field in ("poster_url", "backdrop_url", "overview", "rating", "year", "language", "quality"):
                 if not g.get(field) and ep.get(field):
                     g[field] = ep[field]
             if not g["genres"] and ep.get("genres"):
@@ -289,14 +306,25 @@ class Database:
         result: List[Dict[str, Any]] = []
         for g in groups.values():
             sorted_seasons = {}
+            lang_set = []
+            qual_set = []
             for s_num in sorted(g["seasons"].keys(), key=lambda x: int(x)):
                 eps = sorted(
                     g["seasons"][s_num],
                     key=lambda e: (int(e.get("episode") or 0), e.get("id") or 0),
                 )
+                for e in eps:
+                    if e.get("language") and e["language"] not in lang_set:
+                        lang_set.append(e["language"])
+                    if e.get("quality") and e["quality"] not in qual_set:
+                        qual_set.append(e["quality"])
                 sorted_seasons[s_num] = eps
             g["seasons"] = sorted_seasons
             g["season_count"] = len(sorted_seasons)
+            if not g.get("language") and lang_set:
+                g["language"] = lang_set[0]
+            if not g.get("quality") and qual_set:
+                g["quality"] = qual_set[0]
             result.append(g)
 
         result.sort(key=lambda s: s.get("latest_added_at") or "", reverse=True)
@@ -347,11 +375,19 @@ class Database:
                 """,
                 (int(chat_id), int(last_message_id), _utc_now()),
             )
+            # Safe migration for existing databases created before `language` column existed
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
+            if "language" not in cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN language TEXT")
             conn.commit()
 
     def clear_demo_items(self) -> int:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM media_items WHERE is_demo = 1")
+            # Safe migration for existing databases created before `language` column existed
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
+            if "language" not in cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN language TEXT")
             conn.commit()
             return cur.rowcount
 

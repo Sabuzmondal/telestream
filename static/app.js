@@ -14,11 +14,25 @@
     currentEpisodeQueue: [],
     currentEpisodeIndex: -1,
     activeStreamUrl: "",
+    showRemaining: false,
+    aspectIndex: 0,
+    subBlobUrl: null,
+    isSeeking: false,
+    idleTimer: null,
+    osdTimer: null,
     toastTimer: null,
     saveTimer: null,
   };
 
-  // DOM helpers
+  const ASPECT_MODES = [
+    { label: "Fit", cls: "aspect-fit" },
+    { label: "Fill", cls: "aspect-fill" },
+    { label: "16:9", cls: "aspect-169" },
+    { label: "4:3", cls: "aspect-43" },
+  ];
+
+  const SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
   const $ = (id) => document.getElementById(id);
 
   function esc(str) {
@@ -40,14 +54,43 @@
     return `${rem}s`;
   }
 
+  function epBadge(item) {
+    if (!item || item.media_type !== "tv") return "";
+    if (item.season && item.episode) {
+      return `S${String(item.season).padStart(2, "0")} E${String(item.episode).padStart(2, "0")}`;
+    }
+    if (item.season) {
+      return `Season ${item.season}`;
+    }
+    return "Series";
+  }
+
+  function cleanMetaParts(entry, includeRes = false) {
+    const parts = [];
+    if (entry.media_type === "tv" || entry.kind === "tv" || entry.seasons) {
+      if (entry.seasons) {
+        parts.push(entry.season_count === 1 ? "Season 1" : `${entry.season_count} Seasons`);
+        if (entry.episode_count) parts.push(`${entry.episode_count} Ep`);
+      } else {
+        const ep = epBadge(entry);
+        if (ep) parts.push(ep);
+      }
+    } else if (entry.year) {
+      parts.push(String(entry.year));
+    }
+    if (entry.language) parts.push(entry.language);
+    if (includeRes && entry.quality) parts.push(entry.quality);
+    return parts;
+  }
+
   function hashPalette(text) {
     const palettes = [
-      ["#253560", "#0d1221"],
-      ["#4c1d3d", "#140c18"],
-      ["#14453d", "#0b1719"],
-      ["#4b3419", "#17110b"],
-      ["#2f275c", "#0f0e1f"],
-      ["#572121", "#180d0f"],
+      ["#253560", "#0b0f1b"],
+      ["#4f1f3b", "#120a14"],
+      ["#12423b", "#091315"],
+      ["#4a3217", "#140e09"],
+      ["#2d2459", "#0c0b19"],
+      ["#571e23", "#150a0c"],
     ];
     let h = 0;
     const s = String(text || "TeleStream");
@@ -154,9 +197,9 @@
     if (st.connected) {
       dot.classList.add("ok");
       const w = st.worker_count || 1;
-      label.textContent = st.mode === "hybrid" ? `Live · ${w}W` : `Live (${st.mode})`;
+      label.textContent = st.mode === "hybrid" ? `Live · ${w}W` : `Live`;
     } else if (st.mode === "demo") {
-      label.textContent = "Demo Mode";
+      label.textContent = "Demo";
     } else {
       dot.classList.add("err");
       label.textContent = "Setup Needed";
@@ -181,24 +224,16 @@
         <div class="meta-value">${esc(modeLabel)}</div>
       </div>
       <div class="meta-box">
-        <div class="meta-label">Workers</div>
-        <div class="meta-value">${esc(st.worker_count ?? 0)}</div>
-      </div>
-      <div class="meta-box">
         <div class="meta-label">Movies</div>
         <div class="meta-value">${esc(stats.movies ?? 0)}</div>
       </div>
       <div class="meta-box">
-        <div class="meta-label">TV Episodes</div>
-        <div class="meta-value">${esc(stats.episodes ?? 0)}</div>
+        <div class="meta-label">TV Shows</div>
+        <div class="meta-value">${esc(stats.tv_shows ?? 0)}</div>
       </div>
       <div class="meta-box">
-        <div class="meta-label">TMDB Posters</div>
-        <div class="meta-value">${st.tmdb_enabled ? "Enabled" : "Off"}</div>
-      </div>
-      <div class="meta-box">
-        <div class="meta-label">Channel Size</div>
-        <div class="meta-value">${esc(stats.total_size_human || "0 B")}</div>
+        <div class="meta-label">Posters (TMDB)</div>
+        <div class="meta-value">${st.tmdb_enabled ? "On" : "Off"}</div>
       </div>
     `;
 
@@ -206,9 +241,9 @@
       ? `Last notice: ${st.last_error}`
       : st.connected
       ? st.can_sync_history
-        ? "Ready to scan past & new channel messages."
-        : "Bot-only mode: new forwarded/uploaded videos are indexed automatically."
-      : "Fill in your .env keys and restart to start streaming real Telegram videos.";
+        ? "Connected and watching for new uploads."
+        : "Bot-only mode: new videos auto-index."
+      : "Add your Telegram keys in Environment Variables and restart.";
 
     $("setup-modal").classList.remove("hidden");
   }
@@ -216,11 +251,11 @@
   async function triggerSync(fullRescan = false) {
     const btn = $("sync-btn");
     btn.classList.add("spinning");
-    $("setup-sync-msg").textContent = fullRescan ? "Running full channel rescan…" : "Syncing channel…";
+    $("setup-sync-msg").textContent = fullRescan ? "Running full rescan…" : "Syncing channel…";
     try {
       const res = await api("/api/sync", {
         method: "POST",
-        body: JSON.stringify({ limit: 1000, full_rescan: fullRescan }),
+        body: JSON.stringify({ limit: 2000, full_rescan: fullRescan }),
       });
       $("setup-sync-msg").textContent = res.message || "Sync complete.";
       showToast(res.message || "Sync complete.");
@@ -233,18 +268,12 @@
     }
   }
 
-  // ---------- Card & Hero Rendering ----------
-  function buildPosterHTML(entry, kindLabel) {
+  // ---------- Clean Netflix-Style Cards ----------
+  function buildPosterHTML(entry) {
     const [p1, p2] = hashPalette(entry.title);
-    const qualityBadge = entry.quality
-      ? `<span class="badge badge-accent">${esc(entry.quality)}</span>`
+    const resPill = entry.quality
+      ? `<span class="badge badge-res">${esc(entry.quality)}</span>`
       : "";
-    const compatBadge =
-      entry.media_type === "movie" && entry.browser_friendly === false
-        ? `<span class="badge badge-warn" title="${esc(entry.compat_note || "Use VLC/Kodi")}">${esc(entry.container || "MKV")}</span>`
-        : entry.rating
-        ? `<span class="badge">★ ${esc(entry.rating)}</span>`
-        : "";
 
     let progressBar = "";
     if (entry.id && !entry.seasons) {
@@ -257,20 +286,13 @@
     const inner = entry.poster_url
       ? `<img src="${esc(entry.poster_url)}" alt="${esc(entry.title)}" loading="lazy" />`
       : `<div class="poster-fallback" style="--p1:${p1};--p2:${p2};">
-           <div class="poster-fallback-top">
-             <span>${esc(kindLabel)}</span>
-             <span>${esc(entry.year || "")}</span>
-           </div>
            <div class="poster-fallback-title">${esc(entry.title)}</div>
          </div>`;
 
     return `
       <div class="poster-wrap">
         ${inner}
-        <div class="poster-top-badges">
-          <div>${qualityBadge}</div>
-          <div>${compatBadge}</div>
-        </div>
+        <div class="poster-res-corner">${resPill}</div>
         ${progressBar}
       </div>
     `;
@@ -280,18 +302,12 @@
     const btn = document.createElement("button");
     btn.className = "media-card";
     btn.type = "button";
-    const subLeft = item.year || (item.container || "Video");
-    const subRight = item.season && item.episode
-      ? `S${String(item.season).padStart(2, "0")}E${String(item.episode).padStart(2, "0")}`
-      : (item.human_size || "");
+    const metaLine = cleanMetaParts(item, false).join(" · ");
     btn.innerHTML = `
-      ${buildPosterHTML(item, item.media_type === "tv" ? "TV" : "Movie")}
+      ${buildPosterHTML(item)}
       <div class="card-info">
         <div class="card-title">${esc(item.title)}</div>
-        <div class="card-sub">
-          <span>${esc(subLeft)}</span>
-          <span>${esc(subRight)}</span>
-        </div>
+        ${metaLine ? `<div class="card-sub">${esc(metaLine)}</div>` : ""}
       </div>
     `;
     btn.addEventListener("click", () => {
@@ -311,15 +327,12 @@
     const btn = document.createElement("button");
     btn.className = "media-card";
     btn.type = "button";
-    const subRight = `${show.season_count}S · ${show.episode_count} Ep`;
+    const metaLine = cleanMetaParts(show, false).join(" · ");
     btn.innerHTML = `
-      ${buildPosterHTML(show, "Series")}
+      ${buildPosterHTML(show)}
       <div class="card-info">
         <div class="card-title">${esc(show.title)}</div>
-        <div class="card-sub">
-          <span>${esc(show.year || "TV Series")}</span>
-          <span>${esc(subRight)}</span>
-        </div>
+        ${metaLine ? `<div class="card-sub">${esc(metaLine)}</div>` : ""}
       </div>
     `;
     btn.addEventListener("click", () => openShowDetail(show));
@@ -334,6 +347,7 @@
     );
   }
 
+  // ---------- Clean Netflix-Style Hero ----------
   function renderHero() {
     const heroEl = $("hero");
     const h = state.library.hero;
@@ -348,19 +362,22 @@
     if (h.backdrop_url || h.poster_url) {
       backdrop.style.backgroundImage = `url("${h.backdrop_url || h.poster_url}")`;
     } else {
-      backdrop.style.backgroundImage = `radial-gradient(circle at 75% 30%, ${p1} 0%, ${p2} 70%)`;
+      backdrop.style.backgroundImage = `radial-gradient(circle at 75% 30%, ${p1} 0%, ${p2} 72%)`;
     }
 
     const badges = [];
-    if (h.is_demo) badges.push(`<span class="badge badge-warn">Demo Preview</span>`);
-    badges.push(`<span class="badge badge-accent">${h.kind === "tv" ? "TV Series" : "Featured"}</span>`);
-    if (h.year) badges.push(`<span class="badge">${esc(h.year)}</span>`);
-    if (h.quality) badges.push(`<span class="badge">${esc(h.quality)}</span>`);
-    if (h.rating) badges.push(`<span class="badge">★ ${esc(h.rating)}</span>`);
+    if (h.is_demo) badges.push(`<span class="badge badge-warn">Demo</span>`);
+    cleanMetaParts(h, true).forEach((part, idx) => {
+      badges.push(`<span class="badge ${idx === 0 ? "badge-accent" : ""}">${esc(part)}</span>`);
+    });
     $("hero-badges").innerHTML = badges.join("");
 
     $("hero-title").textContent = h.title;
-    $("hero-overview").textContent = h.overview || "Stream directly from your private Telegram channel.";
+    // Show overview only when it looks like a real plot summary (not a duplicate raw filename)
+    const overview = h.overview || "";
+    const looksLikeFilename = overview && (overview.includes(".mkv") || overview.includes(".mp4") || overview.toLowerCase().includes("x264") || overview.toLowerCase().includes("webrip") || overview.toLowerCase().includes("720p"));
+    $("hero-overview").textContent = looksLikeFilename ? "" : overview;
+    $("hero-overview").classList.toggle("hidden", !overview || looksLikeFilename);
 
     const actions = $("hero-actions");
     actions.innerHTML = "";
@@ -390,7 +407,6 @@
     sec.innerHTML = `
       <div class="shelf-header">
         <h2 class="shelf-title">${esc(title)}</h2>
-        <span class="shelf-count">${nodes.length}</span>
       </div>
     `;
     const wrap = document.createElement("div");
@@ -406,7 +422,7 @@
     bar.className = "filter-bar";
     const allBtn = document.createElement("button");
     allBtn.className = `pill-btn ${state.genre === "" ? "active" : ""}`;
-    allBtn.textContent = "All Genres";
+    allBtn.textContent = "All";
     allBtn.addEventListener("click", () => {
       state.genre = "";
       renderApp();
@@ -429,7 +445,7 @@
   function matchFilters(entry) {
     const q = state.search.trim().toLowerCase();
     if (q) {
-      const hay = `${entry.title || ""} ${entry.file_name || ""} ${entry.overview || ""}`.toLowerCase();
+      const hay = `${entry.title || ""} ${entry.language || ""} ${entry.year || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     if (state.genre) {
@@ -447,19 +463,15 @@
     const heroVisible = !$("hero").classList.contains("hidden");
     area.classList.toggle("with-top-pad", !heroVisible);
 
-    // Search view
     if (state.search.trim()) {
       const movies = state.library.movies.filter(matchFilters);
       const shows = state.library.shows.filter(matchFilters);
-      const nodes = [
-        ...shows.map(renderShowCard),
-        ...movies.map(renderMovieCard),
-      ];
+      const nodes = [...shows.map(renderShowCard), ...movies.map(renderMovieCard)];
       if (!nodes.length) {
-        area.innerHTML = `<div class="empty-state"><h3>No matches for “${esc(state.search)}”</h3><p class="muted">Try another title or clear your search.</p></div>`;
+        area.innerHTML = `<div class="empty-state"><h3>No matches for “${esc(state.search)}”</h3></div>`;
         return;
       }
-      area.appendChild(makeShelf(`Results for “${state.search}”`, nodes, "grid"));
+      area.appendChild(makeShelf(`Search: “${state.search}”`, nodes, "grid"));
       return;
     }
 
@@ -467,7 +479,7 @@
       renderGenreFilters(area);
       const movies = state.library.movies.filter(matchFilters);
       if (!movies.length) {
-        area.innerHTML += `<div class="empty-state"><h3>No movies found</h3><p class="muted">Upload movies to your Telegram channel and click Sync.</p></div>`;
+        area.innerHTML += `<div class="empty-state"><h3>No movies yet</h3></div>`;
         return;
       }
       area.appendChild(makeShelf("Movies", movies.map(renderMovieCard), "grid"));
@@ -478,7 +490,7 @@
       renderGenreFilters(area);
       const shows = state.library.shows.filter(matchFilters);
       if (!shows.length) {
-        area.innerHTML += `<div class="empty-state"><h3>No TV shows found</h3><p class="muted">Use filenames like <code>Show.Name.S01E01.1080p.mp4</code> so episodes group automatically.</p></div>`;
+        area.innerHTML += `<div class="empty-state"><h3>No TV shows yet</h3></div>`;
         return;
       }
       area.appendChild(makeShelf("TV Shows", shows.map(renderShowCard), "grid"));
@@ -494,7 +506,6 @@
     if (resumeItems.length) {
       area.appendChild(makeShelf("Continue Watching", resumeItems.map(renderMovieCard), "row"));
     }
-
     if (state.library.movies.length) {
       area.appendChild(makeShelf("Movies", state.library.movies.map(renderMovieCard), "row"));
     }
@@ -509,15 +520,15 @@
       area.innerHTML = `
         <div class="empty-state">
           <h3>Your library is empty</h3>
-          <p class="muted">Connect your Telegram channel in <code>.env</code> and hit Sync to start streaming directly to your TV.</p>
-          <button class="btn btn-primary" id="empty-setup-btn">Open Setup Guide</button>
+          <p class="muted">Click Sync or check your Telegram connection settings.</p>
+          <button class="btn btn-primary" id="empty-setup-btn">Open Setup</button>
         </div>
       `;
       $("empty-setup-btn").addEventListener("click", openSetupModal);
     }
   }
 
-  // ---------- Detail Modals ----------
+  // ---------- Clean Detail Modals ----------
   function setDetailHero(entry) {
     const hero = $("detail-hero");
     const [p1, p2] = hashPalette(entry.title);
@@ -533,24 +544,19 @@
     state.currentShow = null;
     setDetailHero(item);
 
-    const badges = [];
-    if (item.is_demo) badges.push(`<span class="badge badge-warn">Demo Preview</span>`);
-    badges.push(`<span class="badge badge-accent">Movie</span>`);
-    if (item.year) badges.push(`<span class="badge">${esc(item.year)}</span>`);
-    if (item.quality) badges.push(`<span class="badge">${esc(item.quality)}</span>`);
-    if (item.codec) badges.push(`<span class="badge">${esc(item.codec)}</span>`);
-    if (item.rating) badges.push(`<span class="badge">★ ${esc(item.rating)}</span>`);
+    const badges = cleanMetaParts(item, true).map(
+      (part, idx) => `<span class="badge ${idx === 0 ? "badge-accent" : ""}">${esc(part)}</span>`
+    );
     $("detail-badges").innerHTML = badges.join("");
     $("detail-title").textContent = item.title;
-    $("detail-overview").textContent = item.overview || item.caption || "No description available.";
 
-    const warn = $("detail-compat-warning");
-    if (!item.browser_friendly && item.compat_note) {
-      warn.textContent = `⚠ ${item.compat_note}. If your browser shows no video/audio, use "Copy VLC URL" and open it in VLC, Kodi, or Nova Video Player.`;
-      warn.classList.remove("hidden");
-    } else {
-      warn.classList.add("hidden");
-    }
+    const overview = item.overview || "";
+    const hasCleanOverview = overview && !overview.includes(".mkv") && !overview.includes(".mp4") && !overview.toLowerCase().includes("webrip");
+    $("detail-overview").textContent = hasCleanOverview ? overview : "";
+    $("detail-overview").classList.toggle("hidden", !hasCleanOverview);
+
+    $("detail-compat-warning").classList.add("hidden");
+    $("detail-meta-grid").innerHTML = "";
 
     const actions = $("detail-actions");
     actions.innerHTML = "";
@@ -564,29 +570,10 @@
     if (!item.is_demo) {
       const copyBtn = document.createElement("button");
       copyBtn.className = "btn btn-outline";
-      copyBtn.textContent = "Copy VLC URL";
-      copyBtn.addEventListener("click", () => copyText(item.stream_url, "Stream URL copied — paste into VLC/Kodi!"));
+      copyBtn.textContent = "Open in VLC";
+      copyBtn.addEventListener("click", () => copyText(item.stream_url, "VLC stream URL copied!"));
       actions.appendChild(copyBtn);
-
-      const delBtn = document.createElement("button");
-      delBtn.className = "btn btn-danger";
-      delBtn.textContent = "Remove";
-      delBtn.addEventListener("click", async () => {
-        if (!window.confirm(`Remove "${item.title}" from the index? (Does not delete it from Telegram)`)) return;
-        await api(`/api/items/${item.id}`, { method: "DELETE" });
-        closeModal("detail-modal");
-        showToast("Removed from index.");
-        await refreshAll();
-      });
-      actions.appendChild(delBtn);
     }
-
-    $("detail-meta-grid").innerHTML = `
-      <div class="meta-box"><div class="meta-label">File</div><div class="meta-value">${esc(item.file_name)}</div></div>
-      <div class="meta-box"><div class="meta-label">Size</div><div class="meta-value">${esc(item.human_size)}</div></div>
-      <div class="meta-box"><div class="meta-label">Container</div><div class="meta-value">${esc(item.container || "MP4")}</div></div>
-      <div class="meta-box"><div class="meta-label">Runtime</div><div class="meta-value">${item.duration ? esc(formatTime(item.duration)) : "—"}</div></div>
-    `;
 
     $("detail-episodes-section").classList.add("hidden");
     $("detail-modal").classList.remove("hidden");
@@ -597,15 +584,17 @@
     state.currentItem = null;
     setDetailHero(show);
 
-    const badges = [];
-    if (show.is_demo) badges.push(`<span class="badge badge-warn">Demo Preview</span>`);
-    badges.push(`<span class="badge badge-accent">TV Series</span>`);
-    if (show.year) badges.push(`<span class="badge">${esc(show.year)}</span>`);
-    badges.push(`<span class="badge">${show.season_count} Season${show.season_count === 1 ? "" : "s"}</span>`);
-    if (show.rating) badges.push(`<span class="badge">★ ${esc(show.rating)}</span>`);
+    const badges = cleanMetaParts(show, true).map(
+      (part, idx) => `<span class="badge ${idx === 0 ? "badge-accent" : ""}">${esc(part)}</span>`
+    );
     $("detail-badges").innerHTML = badges.join("");
     $("detail-title").textContent = show.title;
-    $("detail-overview").textContent = show.overview || "Episodes grouped automatically from your Telegram channel.";
+
+    const overview = show.overview || "";
+    const hasCleanOverview = overview && !overview.includes(".mkv") && !overview.includes(".mp4") && !overview.toLowerCase().includes("webrip");
+    $("detail-overview").textContent = hasCleanOverview ? overview : "";
+    $("detail-overview").classList.toggle("hidden", !hasCleanOverview);
+
     $("detail-compat-warning").classList.add("hidden");
     $("detail-meta-grid").innerHTML = "";
 
@@ -618,7 +607,7 @@
       const first = allEpisodes[0];
       const playBtn = document.createElement("button");
       playBtn.className = "btn btn-primary";
-      playBtn.textContent = `▶ Play S${String(first.season || 1).padStart(2, "0")}E${String(first.episode || 1).padStart(2, "0")}`;
+      playBtn.textContent = `▶ Play ${epBadge(first)}`;
       playBtn.addEventListener("click", () => playItem(first, allEpisodes, 0));
       actions.appendChild(playBtn);
     }
@@ -633,18 +622,19 @@
       eps.forEach((ep) => {
         const globalIdx = allEpisodes.findIndex((x) => x.id === ep.id);
         const prog = getProgress(ep.id);
+        const epLabel = ep.episode
+          ? `S${String(ep.season || 1).padStart(2, "0")} E${String(ep.episode).padStart(2, "0")}`
+          : `Full Season`;
+        const metaLine = [ep.language, ep.quality, prog ? `Resume ${formatTime(prog.time)}` : null]
+          .filter(Boolean)
+          .join(" · ");
         const row = document.createElement("div");
         row.className = "episode-row";
         row.innerHTML = `
-          <div class="ep-num">S${String(ep.season || 1).padStart(2, "0")}E${String(ep.episode || 1).padStart(2, "0")}</div>
+          <div class="ep-num">${esc(epLabel)}</div>
           <div class="ep-info">
-            <div class="ep-title">${esc(ep.file_name)}</div>
-            <div class="ep-meta">
-              ${esc(ep.human_size)}
-              ${ep.quality ? ` · ${esc(ep.quality)}` : ""}
-              ${ep.browser_friendly === false ? ` · ⚠ ${esc(ep.container || "MKV")}` : ""}
-              ${prog ? ` · Resume at ${formatTime(prog.time)}` : ""}
-            </div>
+            <div class="ep-title">${esc(ep.title)}${ep.episode ? ` — Episode ${ep.episode}` : ` — Season ${ep.season || 1}`}</div>
+            ${metaLine ? `<div class="ep-meta">${esc(metaLine)}</div>` : ""}
           </div>
           <div class="ep-actions">
             <button class="btn btn-sm btn-primary ep-play">▶ Play</button>
@@ -654,7 +644,7 @@
         row.querySelector(".ep-play").addEventListener("click", () => playItem(ep, allEpisodes, globalIdx));
         const copyBtn = row.querySelector(".ep-copy");
         if (copyBtn) {
-          copyBtn.addEventListener("click", () => copyText(ep.stream_url, "Episode stream URL copied!"));
+          copyBtn.addEventListener("click", () => copyText(ep.stream_url, "VLC stream URL copied!"));
         }
         list.appendChild(row);
       });
@@ -683,53 +673,250 @@
     $(id).classList.add("hidden");
   }
 
-  // ---------- Video Player ----------
+  function formatClock(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    const mm = String(m).padStart(2, "0");
+    const ss = String(rem).padStart(2, "0");
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function showOSD(text) {
+    const el = $("player-osd");
+    if (!el) return;
+    el.textContent = text;
+    el.classList.remove("hidden");
+    clearTimeout(state.osdTimer);
+    state.osdTimer = setTimeout(() => el.classList.add("hidden"), 1100);
+  }
+
+  function closePlayerMenus() {
+    $("speed-menu")?.classList.add("hidden");
+    $("sub-menu")?.classList.add("hidden");
+  }
+
+  function wakePlayerUI() {
+    const modal = $("player-modal");
+    modal.classList.remove("idle");
+    clearTimeout(state.idleTimer);
+    const video = $("video-player");
+    if (!video.paused && !modal.classList.contains("hidden")) {
+      state.idleTimer = setTimeout(() => {
+        if (!$("speed-menu").classList.contains("hidden") || !$("sub-menu").classList.contains("hidden")) return;
+        modal.classList.add("idle");
+      }, 2800);
+    }
+  }
+
+  function syncPlayIcons() {
+    const video = $("video-player");
+    const paused = video.paused || video.ended;
+    $("icon-play").classList.toggle("hidden", !paused);
+    $("icon-pause").classList.toggle("hidden", paused);
+    $("player-center-play").classList.toggle("hidden", !paused || !$("player-error").classList.contains("hidden"));
+    if (paused) {
+      $("player-modal").classList.remove("idle");
+      clearTimeout(state.idleTimer);
+    } else {
+      wakePlayerUI();
+    }
+  }
+
+  function syncVolumeIcons() {
+    const video = $("video-player");
+    const muted = video.muted || video.volume === 0;
+    $("icon-vol-high").classList.toggle("hidden", muted);
+    $("icon-vol-mute").classList.toggle("hidden", !muted);
+    $("ctrl-volume").value = muted ? "0" : String(video.volume);
+  }
+
+  function updateSeekUI() {
+    const video = $("video-player");
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const cur = video.currentTime || 0;
+    const pct = dur ? Math.min(100, (cur / dur) * 100) : 0;
+    if (!state.isSeeking) {
+      $("seek-fill").style.width = `${pct}%`;
+      $("seek-thumb").style.left = `${pct}%`;
+    }
+    if (dur && video.buffered && video.buffered.length > 0) {
+      const end = video.buffered.end(video.buffered.length - 1);
+      $("seek-buffer").style.width = `${Math.min(100, (end / dur) * 100)}%`;
+    } else {
+      $("seek-buffer").style.width = "0%";
+    }
+    $("time-current").textContent = formatClock(cur);
+    $("time-total").textContent = dur
+      ? state.showRemaining
+        ? `-${formatClock(dur - cur)}`
+        : formatClock(dur)
+      : "00:00";
+  }
+
+  function setSpeed(rate) {
+    const video = $("video-player");
+    video.playbackRate = rate;
+    $("ctrl-speed").textContent = `${rate}×`;
+    document.querySelectorAll("#speed-menu [data-speed]").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.speed) === rate);
+    });
+    showOSD(`Speed ${rate}×`);
+  }
+
+  function cycleAspect() {
+    state.aspectIndex = (state.aspectIndex + 1) % ASPECT_MODES.length;
+    const mode = ASPECT_MODES[state.aspectIndex];
+    const video = $("video-player");
+    ASPECT_MODES.forEach((m) => video.classList.remove(m.cls));
+    video.classList.add(mode.cls);
+    $("ctrl-aspect").textContent = mode.label;
+    showOSD(`Aspect: ${mode.label}`);
+  }
+
+  function setVolume(vol) {
+    const video = $("video-player");
+    const clamped = Math.max(0, Math.min(1, vol));
+    video.volume = clamped;
+    video.muted = clamped === 0;
+    syncVolumeIcons();
+    showOSD(clamped === 0 ? "Muted" : `Volume ${Math.round(clamped * 100)}%`);
+  }
+
+  function seekBy(deltaSec) {
+    const video = $("video-player");
+    const dur = Number.isFinite(video.duration) ? video.duration : Infinity;
+    video.currentTime = Math.max(0, Math.min(dur, (video.currentTime || 0) + deltaSec));
+    updateSeekUI();
+    showOSD(`${deltaSec > 0 ? "+" : ""}${deltaSec}s`);
+    wakePlayerUI();
+  }
+
+  function togglePlay() {
+    const video = $("video-player");
+    if (video.paused || video.ended) {
+      video.play().catch(() => {});
+      showOSD("▶ Play");
+    } else {
+      video.pause();
+      showOSD("⏸ Pause");
+    }
+  }
+
+  function toggleFullscreen() {
+    const target = $("player-modal");
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.();
+    } else {
+      target.requestFullscreen?.();
+    }
+  }
+
+  function srtToVtt(srtText) {
+    let text = String(srtText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+    text = text.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+    return `WEBVTT\n\n${text}\n`;
+  }
+
+  function refreshSubtitleMenu() {
+    const video = $("video-player");
+    const list = $("sub-track-list");
+    list.innerHTML = "";
+    const tracks = Array.from(video.textTracks || []);
+
+    const offBtn = document.createElement("button");
+    offBtn.className = `ctrl-menu-item ${tracks.every((t) => t.mode !== "showing") ? "active" : ""}`;
+    offBtn.textContent = "Off";
+    offBtn.addEventListener("click", () => {
+      tracks.forEach((t) => (t.mode = "disabled"));
+      refreshSubtitleMenu();
+      closePlayerMenus();
+      showOSD("Subtitles Off");
+    });
+    list.appendChild(offBtn);
+
+    tracks.forEach((track, idx) => {
+      const b = document.createElement("button");
+      b.className = `ctrl-menu-item ${track.mode === "showing" ? "active" : ""}`;
+      b.textContent = track.label || `Track ${idx + 1}`;
+      b.addEventListener("click", () => {
+        tracks.forEach((t, i) => (t.mode = i === idx ? "showing" : "disabled"));
+        refreshSubtitleMenu();
+        closePlayerMenus();
+        showOSD(`Subtitles: ${b.textContent}`);
+      });
+      list.appendChild(b);
+    });
+  }
+
+  function clearCustomSubtitles() {
+    const video = $("video-player");
+    video.querySelectorAll("track[data-custom='1']").forEach((el) => el.remove());
+    if (state.subBlobUrl) {
+      URL.revokeObjectURL(state.subBlobUrl);
+      state.subBlobUrl = null;
+    }
+  }
+
+  // ---------- VLC-Style Video Player ----------
   function playItem(item, queue = [], index = -1) {
     if (item.is_demo) {
       closeModal("detail-modal");
       openSetupModal();
-      showToast("Connect your Telegram channel in .env to stream real videos.", 4000);
       return;
     }
 
     closeModal("detail-modal");
+    clearCustomSubtitles();
+    closePlayerMenus();
     state.currentItem = item;
     state.currentEpisodeQueue = queue;
     state.currentEpisodeIndex = index;
     state.activeStreamUrl = item.stream_url;
+    state.aspectIndex = 0;
 
     const modal = $("player-modal");
     const video = $("video-player");
+    ASPECT_MODES.forEach((m) => video.classList.remove(m.cls));
+    video.classList.add("aspect-fit");
+    $("ctrl-aspect").textContent = "Fit";
+    $("ctrl-speed").textContent = "1×";
+    video.playbackRate = 1;
+    document.querySelectorAll("#speed-menu [data-speed]").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.speed) === 1);
+    });
+
     $("player-error").classList.add("hidden");
+    $("player-spinner").classList.remove("hidden");
 
-    const epLabel = item.media_type === "tv" && item.season && item.episode
-      ? `S${String(item.season).padStart(2, "0")}E${String(item.episode).padStart(2, "0")} · `
-      : "";
-    $("player-title").textContent = `${epLabel}${item.title}`;
-    $("player-subtitle").textContent = `${item.file_name} (${item.human_size})`;
+    $("player-title").textContent = item.title;
+    $("player-subtitle").textContent = cleanMetaParts(item, true).join(" · ");
 
+    const hasPrev = queue.length > 0 && index > 0;
     const hasNext = queue.length > 0 && index >= 0 && index < queue.length - 1;
-    $("player-next-btn").classList.toggle("hidden", !hasNext);
-
-    const compatBanner = $("player-compat-banner");
-    if (!item.browser_friendly && item.compat_note) {
-      $("player-compat-text").textContent = `⚠ ${item.compat_note}. If playback has no audio/video, paste the stream URL into VLC or Kodi.`;
-      compatBanner.classList.remove("hidden");
-    } else {
-      compatBanner.classList.add("hidden");
-    }
+    $("ctrl-prev").classList.toggle("hidden", !hasPrev);
+    $("ctrl-next").classList.toggle("hidden", !hasNext);
 
     modal.classList.remove("hidden");
     video.src = item.stream_path;
     video.load();
+    syncPlayIcons();
+    syncVolumeIcons();
+    updateSeekUI();
+    refreshSubtitleMenu();
+    wakePlayerUI();
 
     const prog = getProgress(item.id);
     const onLoaded = () => {
+      $("player-spinner").classList.add("hidden");
       if (prog && prog.time > 10 && prog.time < (video.duration || Infinity) - 15) {
         video.currentTime = prog.time;
-        showToast(`Resumed at ${formatTime(prog.time)}`);
+        showOSD(`Resumed ${formatClock(prog.time)}`);
       }
-      video.play().catch(() => {});
+      updateSeekUI();
+      refreshSubtitleMenu();
+      video.play().catch(() => syncPlayIcons());
       video.removeEventListener("loadedmetadata", onLoaded);
     };
     video.addEventListener("loadedmetadata", onLoaded);
@@ -748,11 +935,25 @@
       saveProgress(state.currentItem, video.currentTime, video.duration);
     }
     clearInterval(state.saveTimer);
+    clearTimeout(state.idleTimer);
+    clearCustomSubtitles();
+    closePlayerMenus();
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.();
+    }
     video.pause();
     video.removeAttribute("src");
     video.load();
+    $("player-spinner").classList.add("hidden");
     $("player-modal").classList.add("hidden");
     renderApp();
+  }
+
+  function playPrevEpisode() {
+    const prevIdx = state.currentEpisodeIndex - 1;
+    if (prevIdx >= 0 && prevIdx < state.currentEpisodeQueue.length) {
+      playItem(state.currentEpisodeQueue[prevIdx], state.currentEpisodeQueue, prevIdx);
+    }
   }
 
   function playNextEpisode() {
@@ -762,31 +963,64 @@
     }
   }
 
-  // ---------- Keyboard / Smart TV Remote Support ----------
+  // ---------- Keyboard / VLC Hotkeys ----------
   document.addEventListener("keydown", (e) => {
     const playerOpen = !$("player-modal").classList.contains("hidden");
     if (playerOpen) {
       const video = $("video-player");
       if (e.key === "Escape") {
         e.preventDefault();
-        closePlayer();
-      } else if (e.key === " " || e.key === "k") {
+        if (!$("speed-menu").classList.contains("hidden") || !$("sub-menu").classList.contains("hidden")) {
+          closePlayerMenus();
+        } else if (document.fullscreenElement) {
+          document.exitFullscreen?.();
+        } else {
+          closePlayer();
+        }
+      } else if (e.key === " " || e.key === "k" || e.key === "K") {
         e.preventDefault();
-        video.paused ? video.play().catch(() => {}) : video.pause();
+        togglePlay();
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 10);
+        seekBy(10);
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        video.currentTime = Math.max(0, video.currentTime - 10);
+        seekBy(-10);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setVolume((video.muted ? 0 : video.volume) + 0.05);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setVolume((video.muted ? 0 : video.volume) - 0.05);
       } else if (e.key === "f" || e.key === "F") {
         e.preventDefault();
-        if (document.fullscreenElement) document.exitFullscreen();
-        else video.requestFullscreen?.();
+        toggleFullscreen();
       } else if (e.key === "m" || e.key === "M") {
         e.preventDefault();
         video.muted = !video.muted;
+        syncVolumeIcons();
+        showOSD(video.muted ? "Muted" : `Volume ${Math.round(video.volume * 100)}%`);
+      } else if (e.key === "a" || e.key === "A") {
+        e.preventDefault();
+        cycleAspect();
+      } else if (e.key === "]") {
+        e.preventDefault();
+        const idx = SPEED_STEPS.indexOf(video.playbackRate);
+        const next = SPEED_STEPS[Math.min(SPEED_STEPS.length - 1, (idx === -1 ? 2 : idx) + 1)];
+        setSpeed(next);
+      } else if (e.key === "[") {
+        e.preventDefault();
+        const idx = SPEED_STEPS.indexOf(video.playbackRate);
+        const prev = SPEED_STEPS[Math.max(0, (idx === -1 ? 2 : idx) - 1)];
+        setSpeed(prev);
+      } else if (e.key === "n" || e.key === "N") {
+        e.preventDefault();
+        playNextEpisode();
+      } else if (e.key === "p" || e.key === "P") {
+        e.preventDefault();
+        playPrevEpisode();
       }
+      wakePlayerUI();
       return;
     }
 
@@ -796,7 +1030,7 @@
     }
   });
 
-  // ---------- Data Loading ----------
+  // ---------- Boot ----------
   async function refreshAll() {
     state.status = await api("/api/status");
     state.library = await api("/api/library");
@@ -804,12 +1038,10 @@
   }
 
   async function init() {
-    // Scroll glass effect on topbar
     window.addEventListener("scroll", () => {
       $("topbar").classList.toggle("scrolled", window.scrollY > 24);
     });
 
-    // Nav links
     document.querySelectorAll("[data-nav]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.view = btn.dataset.nav;
@@ -824,13 +1056,11 @@
       });
     });
 
-    // Search
     $("search-input").addEventListener("input", (e) => {
       state.search = e.target.value;
       renderApp();
     });
 
-    // Sync & Status buttons
     $("sync-btn").addEventListener("click", () => triggerSync(false));
     $("status-btn").addEventListener("click", openSetupModal);
     $("open-setup-from-banner").addEventListener("click", openSetupModal);
@@ -838,42 +1068,204 @@
     $("setup-rescan-btn").addEventListener("click", () => triggerSync(true));
     $("copy-m3u-btn").addEventListener("click", () => {
       const url = state.status?.playlist_url || `${window.location.origin}/api/playlist.m3u`;
-      copyText(url, "M3U playlist URL copied! Open it in VLC or Kodi on your TV.");
+      copyText(url, "M3U playlist URL copied!");
     });
 
-    // Close modals
     document.querySelectorAll("[data-close]").forEach((el) => {
       el.addEventListener("click", () => closeModal(el.dataset.close));
     });
 
-    // Player controls
+    // VLC-style Player controls
+    const video = $("video-player");
+    const playerModal = $("player-modal");
+    const seekWrap = $("seek-wrap");
+
     $("player-close-btn").addEventListener("click", closePlayer);
     $("player-error-close").addEventListener("click", closePlayer);
-    $("player-next-btn").addEventListener("click", playNextEpisode);
-    $("player-copy-url-btn").addEventListener("click", () => copyText(state.activeStreamUrl, "Stream URL copied for VLC/Kodi!"));
-    $("player-compat-copy").addEventListener("click", () => copyText(state.activeStreamUrl, "Stream URL copied for VLC/Kodi!"));
-    $("player-error-copy").addEventListener("click", () => copyText(state.activeStreamUrl, "Stream URL copied for VLC/Kodi!"));
+    $("player-copy-url-btn").addEventListener("click", () => copyText(state.activeStreamUrl, "VLC stream URL copied!"));
+    $("player-error-copy").addEventListener("click", () => copyText(state.activeStreamUrl, "VLC stream URL copied!"));
 
-    $("video-player").addEventListener("error", () => {
+    $("ctrl-play").addEventListener("click", togglePlay);
+    $("player-center-play").addEventListener("click", togglePlay);
+    $("ctrl-back10").addEventListener("click", () => seekBy(-10));
+    $("ctrl-fwd10").addEventListener("click", () => seekBy(10));
+    $("ctrl-prev").addEventListener("click", playPrevEpisode);
+    $("ctrl-next").addEventListener("click", playNextEpisode);
+    $("ctrl-aspect").addEventListener("click", cycleAspect);
+    $("ctrl-fullscreen").addEventListener("click", toggleFullscreen);
+
+    $("ctrl-mute").addEventListener("click", () => {
+      video.muted = !video.muted;
+      syncVolumeIcons();
+      showOSD(video.muted ? "Muted" : `Volume ${Math.round(video.volume * 100)}%`);
+    });
+    $("ctrl-volume").addEventListener("input", (e) => {
+      setVolume(parseFloat(e.target.value));
+    });
+    $("ctrl-time").addEventListener("click", () => {
+      state.showRemaining = !state.showRemaining;
+      updateSeekUI();
+    });
+
+    // Picture-in-Picture
+    if (!document.pictureInPictureEnabled) {
+      $("ctrl-pip").classList.add("hidden");
+    } else {
+      $("ctrl-pip").addEventListener("click", async () => {
+        try {
+          if (document.pictureInPictureElement) await document.exitPictureInPicture();
+          else await video.requestPictureInPicture();
+        } catch {
+          showToast("Picture-in-Picture not available yet.");
+        }
+      });
+    }
+
+    // Speed menu
+    $("ctrl-speed").addEventListener("click", (e) => {
+      e.stopPropagation();
+      $("sub-menu").classList.add("hidden");
+      $("speed-menu").classList.toggle("hidden");
+    });
+    document.querySelectorAll("#speed-menu [data-speed]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setSpeed(Number(btn.dataset.speed));
+        closePlayerMenus();
+      });
+    });
+
+    // Subtitles menu + local .SRT / .VTT loader
+    $("ctrl-sub").addEventListener("click", (e) => {
+      e.stopPropagation();
+      $("speed-menu").classList.add("hidden");
+      refreshSubtitleMenu();
+      $("sub-menu").classList.toggle("hidden");
+    });
+    $("sub-load-file").addEventListener("click", () => {
+      $("subtitle-file-input").click();
+      closePlayerMenus();
+    });
+    $("subtitle-file-input").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const raw = await file.text();
+        const vtt = file.name.toLowerCase().endsWith(".srt") ? srtToVtt(raw) : raw;
+        clearCustomSubtitles();
+        state.subBlobUrl = URL.createObjectURL(new Blob([vtt], { type: "text/vtt" }));
+        const track = document.createElement("track");
+        track.kind = "subtitles";
+        track.label = file.name.replace(/\.(srt|vtt)$/i, "");
+        track.srclang = "en";
+        track.src = state.subBlobUrl;
+        track.default = true;
+        track.dataset.custom = "1";
+        video.appendChild(track);
+        setTimeout(() => {
+          Array.from(video.textTracks || []).forEach((t, i, arr) => {
+            t.mode = i === arr.length - 1 ? "showing" : "disabled";
+          });
+          refreshSubtitleMenu();
+        }, 60);
+        showOSD(`Loaded: ${track.label}`);
+      } catch {
+        showToast("Could not load subtitle file.");
+      }
+      e.target.value = "";
+    });
+
+    // Click video = play/pause, double-click = fullscreen, scroll wheel = volume
+    video.addEventListener("click", () => {
+      closePlayerMenus();
+      togglePlay();
+    });
+    video.addEventListener("dblclick", toggleFullscreen);
+    $("player-stage").addEventListener(
+      "wheel",
+      (e) => {
+        if (playerModal.classList.contains("hidden")) return;
+        e.preventDefault();
+        const step = e.deltaY < 0 ? 0.05 : -0.05;
+        setVolume((video.muted ? 0 : video.volume) + step);
+        wakePlayerUI();
+      },
+      { passive: false }
+    );
+    playerModal.addEventListener("mousemove", wakePlayerUI);
+    playerModal.addEventListener("touchstart", wakePlayerUI, { passive: true });
+    playerModal.addEventListener("click", (e) => {
+      if (!e.target.closest(".ctrl-popover-wrap")) closePlayerMenus();
+    });
+
+    // Seek timeline scrub & hover timestamp tooltip
+    const seekRatio = (clientX) => {
+      const rect = seekWrap.getBoundingClientRect();
+      return Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    };
+    const applySeekClientX = (clientX) => {
+      const r = seekRatio(clientX);
+      $("seek-fill").style.width = `${r * 100}%`;
+      $("seek-thumb").style.left = `${r * 100}%`;
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        video.currentTime = r * video.duration;
+      }
+    };
+    seekWrap.addEventListener("mousemove", (e) => {
+      const r = seekRatio(e.clientX);
+      const tip = $("seek-tooltip");
+      tip.style.left = `${r * 100}%`;
+      tip.textContent = Number.isFinite(video.duration) ? formatClock(r * video.duration) : "00:00";
+      tip.classList.remove("hidden");
+      if (state.isSeeking) applySeekClientX(e.clientX);
+    });
+    seekWrap.addEventListener("mouseleave", () => {
+      $("seek-tooltip").classList.add("hidden");
+    });
+    seekWrap.addEventListener("mousedown", (e) => {
+      state.isSeeking = true;
+      applySeekClientX(e.clientX);
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (state.isSeeking) applySeekClientX(e.clientX);
+    });
+    window.addEventListener("mouseup", () => {
+      state.isSeeking = false;
+    });
+
+    // Video lifecycle events
+    video.addEventListener("play", syncPlayIcons);
+    video.addEventListener("pause", syncPlayIcons);
+    video.addEventListener("timeupdate", updateSeekUI);
+    video.addEventListener("progress", updateSeekUI);
+    video.addEventListener("waiting", () => $("player-spinner").classList.remove("hidden"));
+    video.addEventListener("playing", () => $("player-spinner").classList.add("hidden"));
+    video.addEventListener("canplay", () => $("player-spinner").classList.add("hidden"));
+    document.addEventListener("fullscreenchange", () => {
+      const isFs = Boolean(document.fullscreenElement);
+      $("icon-fs-enter").classList.toggle("hidden", isFs);
+      $("icon-fs-exit").classList.toggle("hidden", !isFs);
+    });
+
+    video.addEventListener("error", () => {
       const item = state.currentItem;
       if (!item) return;
-      $("player-error-title").textContent = "Browser cannot decode this video";
+      $("player-spinner").classList.add("hidden");
+      $("player-center-play").classList.add("hidden");
+      $("player-error-title").textContent = "Cannot play this video in browser";
       $("player-error-desc").textContent =
-        item.compat_note ||
-        "This format/codec isn't supported by your browser. Copy the direct stream URL below and open it in VLC, MPV, or Kodi for smooth playback.";
+        "Some MKV/HEVC/AC3 audio tracks need native VLC. Copy the stream URL below and paste it into VLC, MPV, or Kodi.";
       $("player-error").classList.remove("hidden");
     });
 
-    $("video-player").addEventListener("ended", () => {
-      const video = $("video-player");
+    video.addEventListener("ended", () => {
+      syncPlayIcons();
       saveProgress(state.currentItem, video.duration || 100, video.duration || 100);
       if (state.currentEpisodeQueue.length && state.currentEpisodeIndex < state.currentEpisodeQueue.length - 1) {
-        showToast("Starting next episode…");
+        showOSD("Next episode…");
         setTimeout(playNextEpisode, 1200);
       }
     });
 
-    // PIN Lock form
     $("lock-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const pin = $("lock-pin-input").value.trim();
@@ -898,7 +1290,6 @@
       }
     });
 
-    // Initial boot check
     try {
       const auth = await fetch("/api/auth/status", { credentials: "same-origin" }).then((r) => r.json());
       if (auth.auth_required && !auth.authenticated) {

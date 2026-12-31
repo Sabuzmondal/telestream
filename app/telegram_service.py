@@ -240,11 +240,11 @@ class TelegramService:
             if meta["height"] >= 2000:
                 quality = "4K"
             elif meta["height"] >= 1000:
-                quality = "1080P"
+                quality = "1080p"
             elif meta["height"] >= 700:
-                quality = "720P"
+                quality = "720p"
             elif meta["height"] >= 400:
-                quality = "480P"
+                quality = "480p"
 
         entry = {
             "chat_id": chat_id,
@@ -261,6 +261,7 @@ class TelegramService:
             "season": parsed.season,
             "episode": parsed.episode,
             "quality": quality,
+            "language": parsed.language,
             "codec": parsed.codec,
             "container": parsed.container,
             "browser_friendly": parsed.browser_friendly,
