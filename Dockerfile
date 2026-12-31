@@ -7,7 +7,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8000
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && (pip install --no-cache-dir cryptg || echo "cryptg optional install skipped")
 
 COPY app ./app
 COPY static ./static
