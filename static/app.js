@@ -14,6 +14,7 @@
     currentEpisodeQueue: [],
     currentEpisodeIndex: -1,
     activeStreamUrl: "",
+    networkRetries: 0,
     showRemaining: false,
     aspectIndex: 0,
     subBlobUrl: null,
@@ -401,18 +402,72 @@
     actions.appendChild(infoBtn);
   }
 
-  function makeShelf(title, nodes, layout = "row") {
+  function switchView(viewName) {
+    state.view = viewName;
+    state.genre = "";
+    state.search = "";
+    $("search-input").value = "";
+    document.querySelectorAll(".nav-link").forEach((l) => {
+      l.classList.toggle("active", l.dataset.nav === state.view);
+    });
+    renderApp();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function makeShelf(title, nodes, layout = "row", viewMoreTarget = null) {
     const sec = document.createElement("section");
     sec.className = "shelf";
-    sec.innerHTML = `
-      <div class="shelf-header">
-        <h2 class="shelf-title">${esc(title)}</h2>
-      </div>
-    `;
+
+    const header = document.createElement("div");
+    header.className = "shelf-header";
+    const h2 = document.createElement("h2");
+    h2.className = "shelf-title";
+    h2.textContent = title;
+    header.appendChild(h2);
+
+    if (viewMoreTarget) {
+      const moreBtn = document.createElement("button");
+      moreBtn.className = "shelf-view-all";
+      moreBtn.type = "button";
+      moreBtn.textContent = "View More →";
+      moreBtn.addEventListener("click", () => switchView(viewMoreTarget));
+      header.appendChild(moreBtn);
+    }
+    sec.appendChild(header);
+
     const wrap = document.createElement("div");
     wrap.className = layout === "grid" ? "card-grid" : "card-row";
     nodes.forEach((n) => wrap.appendChild(n));
-    sec.appendChild(wrap);
+
+    if (layout === "row") {
+      const rowOuter = document.createElement("div");
+      rowOuter.className = "row-wrap";
+
+      const prevBtn = document.createElement("button");
+      prevBtn.className = "slide-btn prev";
+      prevBtn.type = "button";
+      prevBtn.setAttribute("aria-label", `Slide ${title} left`);
+      prevBtn.textContent = "‹";
+      prevBtn.addEventListener("click", () => {
+        wrap.scrollBy({ left: -Math.max(400, wrap.clientWidth * 0.78), behavior: "smooth" });
+      });
+
+      const nextBtn = document.createElement("button");
+      nextBtn.className = "slide-btn next";
+      nextBtn.type = "button";
+      nextBtn.setAttribute("aria-label", `Slide ${title} right`);
+      nextBtn.textContent = "›";
+      nextBtn.addEventListener("click", () => {
+        wrap.scrollBy({ left: Math.max(400, wrap.clientWidth * 0.78), behavior: "smooth" });
+      });
+
+      rowOuter.appendChild(prevBtn);
+      rowOuter.appendChild(wrap);
+      rowOuter.appendChild(nextBtn);
+      sec.appendChild(rowOuter);
+    } else {
+      sec.appendChild(wrap);
+    }
     return sec;
   }
 
@@ -497,6 +552,12 @@
       return;
     }
 
+    if (state.view === "recent") {
+      const recent = state.library.recent.filter(matchFilters);
+      area.appendChild(makeShelf("Recently Added", recent.map(renderMovieCard), "grid"));
+      return;
+    }
+
     // Home view
     const progMap = loadProgressMap();
     const resumeItems = state.library.recent
@@ -507,13 +568,13 @@
       area.appendChild(makeShelf("Continue Watching", resumeItems.map(renderMovieCard), "row"));
     }
     if (state.library.movies.length) {
-      area.appendChild(makeShelf("Movies", state.library.movies.map(renderMovieCard), "row"));
+      area.appendChild(makeShelf("Movies", state.library.movies.slice(0, 24).map(renderMovieCard), "row", "movies"));
     }
     if (state.library.shows.length) {
-      area.appendChild(makeShelf("TV Shows", state.library.shows.map(renderShowCard), "row"));
+      area.appendChild(makeShelf("TV Shows", state.library.shows.slice(0, 24).map(renderShowCard), "row", "shows"));
     }
     if (state.library.recent.length) {
-      area.appendChild(makeShelf("Recently Added", state.library.recent.map(renderMovieCard), "grid"));
+      area.appendChild(makeShelf("Recently Added", state.library.recent.map(renderMovieCard), "grid", "recent"));
     }
 
     if (!state.library.movies.length && !state.library.shows.length) {
@@ -874,7 +935,13 @@
     state.currentEpisodeQueue = queue;
     state.currentEpisodeIndex = index;
     state.activeStreamUrl = item.stream_url;
+    state.networkRetries = 0;
     state.aspectIndex = 0;
+
+    const vlcAppLink = $("player-error-vlc-app");
+    if (vlcAppLink && item.stream_url) {
+      vlcAppLink.href = `vlc://${item.stream_url}`;
+    }
 
     const modal = $("player-modal");
     const video = $("video-player");
@@ -1043,17 +1110,7 @@
     });
 
     document.querySelectorAll("[data-nav]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.view = btn.dataset.nav;
-        state.genre = "";
-        state.search = "";
-        $("search-input").value = "";
-        document.querySelectorAll(".nav-link").forEach((l) => {
-          l.classList.toggle("active", l.dataset.nav === state.view);
-        });
-        renderApp();
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      });
+      btn.addEventListener("click", () => switchView(btn.dataset.nav));
     });
 
     $("search-input").addEventListener("input", (e) => {
@@ -1082,6 +1139,25 @@
 
     $("player-close-btn").addEventListener("click", closePlayer);
     $("player-error-close").addEventListener("click", closePlayer);
+    $("player-error-retry").addEventListener("click", () => {
+      if (!state.currentItem) return;
+      const resumeAt = video.currentTime || 0;
+      $("player-error").classList.add("hidden");
+      $("player-spinner").classList.remove("hidden");
+      state.networkRetries = 0;
+      video.src = state.currentItem.stream_path;
+      video.load();
+      if (resumeAt > 2) {
+        const restore = () => {
+          video.currentTime = resumeAt;
+          video.play().catch(() => {});
+          video.removeEventListener("loadedmetadata", restore);
+        };
+        video.addEventListener("loadedmetadata", restore);
+      } else {
+        video.play().catch(() => {});
+      }
+    });
     $("player-copy-url-btn").addEventListener("click", () => copyText(state.activeStreamUrl, "VLC stream URL copied!"));
     $("player-error-copy").addEventListener("click", () => copyText(state.activeStreamUrl, "VLC stream URL copied!"));
 
@@ -1249,11 +1325,45 @@
     video.addEventListener("error", () => {
       const item = state.currentItem;
       if (!item) return;
+      const errCode = video.error ? video.error.code : 0;
+
+      // Auto-retry once on a transient network stall/drop
+      if (errCode === 2 && state.networkRetries < 1) {
+        state.networkRetries += 1;
+        const resumeAt = video.currentTime || 0;
+        showOSD("Reconnecting…");
+        setTimeout(() => {
+          if (state.currentItem !== item) return;
+          video.src = item.stream_path;
+          video.load();
+          if (resumeAt > 2) {
+            const restore = () => {
+              video.currentTime = resumeAt;
+              video.play().catch(() => {});
+              video.removeEventListener("loadedmetadata", restore);
+            };
+            video.addEventListener("loadedmetadata", restore);
+          } else {
+            video.play().catch(() => {});
+          }
+        }, 800);
+        return;
+      }
+
       $("player-spinner").classList.add("hidden");
       $("player-center-play").classList.add("hidden");
-      $("player-error-title").textContent = "Cannot play this video in browser";
-      $("player-error-desc").textContent =
-        "Some MKV/HEVC/AC3 audio tracks need native VLC. Copy the stream URL below and paste it into VLC, MPV, or Kodi.";
+      const titles = {
+        2: "Connection interrupted",
+        3: "Video decode error in TV browser",
+        4: "Format not supported by TV browser",
+      };
+      const descs = {
+        2: "The stream paused or timed out on Render. Tap Retry to resume, or open it in the VLC app for smoother buffering.",
+        3: "Your TV browser struggled to decode this file. Tap Open in VLC App (or Copy URL for VLC / Kodi).",
+        4: `This ${item.container || "MKV"} file uses a codec your TV browser cannot play (common with HEVC/AC3). Tap Open in VLC App or copy the link into VLC / Kodi / Nova Player.`,
+      };
+      $("player-error-title").textContent = titles[errCode] || "Cannot play this video in browser";
+      $("player-error-desc").textContent = descs[errCode] || "Tap Retry, or open this stream in the VLC app / Kodi for native playback.";
       $("player-error").classList.remove("hidden");
     });
 

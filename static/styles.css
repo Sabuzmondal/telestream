@@ -436,7 +436,7 @@ input:focus-visible,
 
 .shelf-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 14px;
@@ -447,6 +447,63 @@ input:focus-visible,
   font-size: 1.28rem;
   font-weight: 700;
   letter-spacing: -0.015em;
+}
+
+.shelf-view-all {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 700;
+  padding: 6px 14px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.shelf-view-all:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.row-wrap {
+  position: relative;
+}
+
+.slide-btn {
+  position: absolute;
+  top: 42%;
+  transform: translateY(-50%);
+  z-index: 8;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(10, 12, 18, 0.86);
+  color: #fff;
+  font-size: 1.8rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.slide-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  transform: translateY(-50%) scale(1.08);
+}
+
+.slide-btn.prev {
+  left: -14px;
+}
+
+.slide-btn.next {
+  right: -14px;
 }
 
 .shelf-count {
@@ -468,6 +525,7 @@ input:focus-visible,
   overflow-x: auto;
   padding: 6px 4px 14px;
   scroll-snap-type: x proximity;
+  scroll-behavior: smooth;
 }
 
 .card-row::-webkit-scrollbar {
@@ -1292,7 +1350,40 @@ input:focus-visible,
 
 .player-error-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 10px;
+}
+
+.player-error-actions a.btn {
+  text-decoration: none;
+}
+
+@media (max-width: 960px) {
+  .player-topbar {
+    padding: 12px 14px 24px;
+    gap: 10px;
+  }
+  .player-controls {
+    padding: 28px 14px 12px;
+  }
+  .controls-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .volume-slider {
+    width: 60px;
+  }
+  .ctrl-skip {
+    padding: 0 5px;
+    font-size: 0.76rem;
+  }
+  .slide-btn.prev {
+    left: 4px;
+  }
+  .slide-btn.next {
+    right: 4px;
+  }
 }
 
 @media (max-width: 640px) {

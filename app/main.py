@@ -110,8 +110,8 @@ def attach_stream_urls(item: Dict[str, Any], base_url: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
-# Cap open-ended Range responses (bytes=start-) to 16 MB so Render/proxies don't stall on huge 2 GB streams
-OPEN_RANGE_WINDOW = 16 * 1024 * 1024
+# Cap open-ended Range responses (bytes=start-) to 32 MB so Render/proxies don't stall on huge 2 GB streams
+OPEN_RANGE_WINDOW = 32 * 1024 * 1024
 
 
 def parse_range_header(range_header: Optional[str], file_size: int) -> Tuple[int, int, bool]:
