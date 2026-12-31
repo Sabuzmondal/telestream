@@ -59,6 +59,7 @@ def extract_video_metadata(message: Message) -> Optional[Dict[str, Any]]:
         "duration": duration,
         "width": width,
         "height": height,
+        "has_thumb": bool(getattr(doc, "thumbs", None)),
     }
 
 
@@ -76,6 +77,7 @@ class TelegramService:
 
         # Cache (client_id, chat_id, message_id) -> Message to avoid redundant get_messages calls
         self._msg_cache: Dict[Tuple[int, int, int], Message] = {}
+        self._thumb_sem = asyncio.Semaphore(4)
         self._resolved_chat_id: Optional[int] = None
         self._sync_lock = asyncio.Lock()
         self.connected = False
@@ -273,6 +275,7 @@ class TelegramService:
             "rating": tmdb_info["rating"] if tmdb_info else None,
             "genres": tmdb_info["genres"] if tmdb_info else [],
             "caption": caption,
+            "has_thumb": bool(meta.get("has_thumb", False)),
             "is_demo": False,
             "added_at": added_at,
         }
@@ -360,6 +363,41 @@ class TelegramService:
                     "indexed": indexed_count,
                     "message": f"Sync failed: {exc}",
                 }
+
+    async def get_thumbnail(self, chat_id: int, message_id: int) -> Optional[bytes]:
+        """Download embedded Telegram video thumbnail bytes (small JPEG) with concurrency limit."""
+        if not self.connected:
+            return None
+
+        async with self._thumb_sem:
+            client = await self._pick_stream_client()
+            refreshed = False
+            for _attempt in range(2):
+                try:
+                    msg = await self._get_message(client, chat_id, message_id, force_refresh=refreshed)
+                    refreshed = False
+                    if not msg.document or not getattr(msg.document, "thumbs", None):
+                        return None
+                    data = await client.download_media(msg.document, file=bytes, thumb=-1)
+                    if isinstance(data, (bytes, bytearray)) and len(data) > 0:
+                        return bytes(data)
+                    return None
+                except FileReferenceExpiredError:
+                    refreshed = True
+                    continue
+                except FloodWaitError as exc:
+                    if exc.seconds <= 5:
+                        await asyncio.sleep(exc.seconds + 1)
+                        continue
+                    return None
+                except Exception as exc:
+                    if self.user_client and client is not self.user_client:
+                        client = self.user_client
+                        refreshed = True
+                        continue
+                    logger.debug("Thumbnail fetch skipped for msg %s: %s", message_id, exc)
+                    return None
+        return None
 
     async def stream_range(
         self, chat_id: int, message_id: int, start: int, end: int

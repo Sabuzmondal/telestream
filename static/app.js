@@ -284,11 +284,14 @@
       }
     }
 
-    const inner = entry.poster_url
-      ? `<img src="${esc(entry.poster_url)}" alt="${esc(entry.title)}" loading="lazy" />`
-      : `<div class="poster-fallback" style="--p1:${p1};--p2:${p2};">
+    const imgUrl = entry.poster_url || entry.thumb_path || "";
+    const fallbackHTML = `<div class="poster-fallback" style="--p1:${p1};--p2:${p2};">
            <div class="poster-fallback-title">${esc(entry.title)}</div>
          </div>`;
+
+    const inner = imgUrl
+      ? `${fallbackHTML}<img class="poster-img" src="${esc(imgUrl)}" alt="${esc(entry.title)}" loading="lazy" onerror="this.remove()" />`
+      : fallbackHTML;
 
     return `
       <div class="poster-wrap">
@@ -360,8 +363,9 @@
     heroEl.classList.remove("hidden");
     const [p1, p2] = hashPalette(h.title);
     const backdrop = $("hero-backdrop");
-    if (h.backdrop_url || h.poster_url) {
-      backdrop.style.backgroundImage = `url("${h.backdrop_url || h.poster_url}")`;
+    const heroImg = h.backdrop_url || h.poster_url || h.thumb_path;
+    if (heroImg) {
+      backdrop.style.backgroundImage = `url("${heroImg}")`;
     } else {
       backdrop.style.backgroundImage = `radial-gradient(circle at 75% 30%, ${p1} 0%, ${p2} 72%)`;
     }
@@ -593,8 +597,9 @@
   function setDetailHero(entry) {
     const hero = $("detail-hero");
     const [p1, p2] = hashPalette(entry.title);
-    if (entry.backdrop_url || entry.poster_url) {
-      hero.style.backgroundImage = `url("${entry.backdrop_url || entry.poster_url}")`;
+    const heroImg = entry.backdrop_url || entry.poster_url || entry.thumb_path;
+    if (heroImg) {
+      hero.style.backgroundImage = `url("${heroImg}")`;
     } else {
       hero.style.backgroundImage = `linear-gradient(135deg, ${p1}, ${p2})`;
     }

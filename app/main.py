@@ -27,6 +27,7 @@ logging.basicConfig(
 logger = logging.getLogger("telestream")
 
 STATIC_DIR = BASE_DIR / "static"
+THUMBS_DIR = settings.db_path.parent / "thumbs"
 AUTH_COOKIE = "telestream_session"
 
 db = Database(settings.db_path)
@@ -97,11 +98,17 @@ def get_base_url(request: Request) -> str:
 def attach_stream_urls(item: Dict[str, Any], base_url: str) -> Dict[str, Any]:
     out = dict(item)
     rel = f"/api/stream/{item['id']}"
+    thumb_rel: Optional[str] = None
+    if not item.get("is_demo") and item.get("has_thumb"):
+        thumb_rel = f"/api/thumb/{item['id']}"
     if settings.auth_required:
         tok = make_stream_token(int(item["id"]))
         rel = f"{rel}?token={tok}"
+        if thumb_rel:
+            thumb_rel = f"{thumb_rel}?token={tok}"
     out["stream_path"] = rel
     out["stream_url"] = f"{base_url.rstrip('/')}{rel}"
+    out["thumb_path"] = thumb_rel
     return out
 
 
@@ -389,6 +396,40 @@ async def export_m3u(request: Request, token: Optional[str] = Query(None)) -> Pl
         content=content,
         media_type="audio/x-mpegurl",
         headers={"Content-Disposition": 'inline; filename="telestream.m3u"'},
+    )
+
+
+@app.get(
+    "/api/thumb/{item_id}",
+    dependencies=[Depends(require_stream_auth)],
+)
+async def get_thumbnail(item_id: int) -> Response:
+    item = db.get_item(item_id)
+    if not item or item.get("is_demo"):
+        raise HTTPException(status_code=404, detail="Thumbnail not found.")
+
+    THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+    cache_path = THUMBS_DIR / f"{int(item['chat_id'])}_{int(item['message_id'])}.jpg"
+    if cache_path.exists() and cache_path.stat().st_size > 0:
+        return Response(
+            content=cache_path.read_bytes(),
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    data = await telegram.get_thumbnail(int(item["chat_id"]), int(item["message_id"]))
+    if not data:
+        raise HTTPException(status_code=404, detail="Thumbnail unavailable.")
+
+    try:
+        cache_path.write_bytes(data)
+    except OSError:
+        pass
+
+    return Response(
+        content=data,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 

@@ -60,6 +60,7 @@ class Database:
                     rating REAL,
                     genres TEXT,
                     caption TEXT,
+                    has_thumb INTEGER NOT NULL DEFAULT 0,
                     is_demo INTEGER NOT NULL DEFAULT 0,
                     added_at TEXT NOT NULL,
                     UNIQUE(chat_id, message_id)
@@ -85,12 +86,15 @@ class Database:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
             if "language" not in cols:
                 conn.execute("ALTER TABLE media_items ADD COLUMN language TEXT")
+            if "has_thumb" not in cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN has_thumb INTEGER NOT NULL DEFAULT 0")
             conn.commit()
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
         item = dict(row)
         item["browser_friendly"] = bool(item.get("browser_friendly"))
+        item["has_thumb"] = bool(item.get("has_thumb"))
         item["is_demo"] = bool(item.get("is_demo"))
         item["human_size"] = format_bytes(int(item.get("file_size") or 0))
         raw_genres = item.get("genres")
@@ -122,7 +126,7 @@ class Database:
                     season, episode, quality, language, codec, container,
                     browser_friendly, compat_note, tmdb_id, poster_url,
                     backdrop_url, overview, rating, genres, caption,
-                    is_demo, added_at
+                    has_thumb, is_demo, added_at
                 )
                 VALUES (
                     ?, ?, ?, ?, ?,
@@ -130,7 +134,7 @@ class Database:
                     ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
-                    ?, ?
+                    ?, ?, ?
                 )
                 ON CONFLICT(chat_id, message_id) DO UPDATE SET
                     file_name=excluded.file_name,
@@ -160,6 +164,7 @@ class Database:
                         ELSE media_items.genres
                     END,
                     caption=excluded.caption,
+                    has_thumb=excluded.has_thumb,
                     is_demo=excluded.is_demo
                 """,
                 (
@@ -189,6 +194,7 @@ class Database:
                     data.get("rating"),
                     genres_json,
                     data.get("caption"),
+                    1 if data.get("has_thumb", False) else 0,
                     1 if data.get("is_demo", False) else 0,
                     added_at,
                 ),
@@ -201,6 +207,8 @@ class Database:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
             if "language" not in cols:
                 conn.execute("ALTER TABLE media_items ADD COLUMN language TEXT")
+            if "has_thumb" not in cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN has_thumb INTEGER NOT NULL DEFAULT 0")
             conn.commit()
             return self._row_to_dict(row)
 
@@ -216,6 +224,8 @@ class Database:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
             if "language" not in cols:
                 conn.execute("ALTER TABLE media_items ADD COLUMN language TEXT")
+            if "has_thumb" not in cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN has_thumb INTEGER NOT NULL DEFAULT 0")
             conn.commit()
             return cur.rowcount > 0
 
@@ -284,6 +294,8 @@ class Database:
                     "genres": ep.get("genres") or [],
                     "language": ep.get("language"),
                     "quality": ep.get("quality"),
+                    "has_thumb": bool(ep.get("has_thumb")),
+                    "thumb_path": ep.get("thumb_path"),
                     "is_demo": ep.get("is_demo", False),
                     "latest_added_at": ep.get("added_at"),
                     "seasons": {},
@@ -291,9 +303,11 @@ class Database:
                 }
             g = groups[key]
             # Prefer populated metadata from any episode
-            for field in ("poster_url", "backdrop_url", "overview", "rating", "year", "language", "quality"):
+            for field in ("poster_url", "backdrop_url", "overview", "rating", "year", "language", "quality", "thumb_path"):
                 if not g.get(field) and ep.get(field):
                     g[field] = ep[field]
+            if ep.get("has_thumb"):
+                g["has_thumb"] = True
             if not g["genres"] and ep.get("genres"):
                 g["genres"] = ep["genres"]
             if ep.get("added_at") and ep["added_at"] > (g.get("latest_added_at") or ""):
@@ -379,6 +393,8 @@ class Database:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
             if "language" not in cols:
                 conn.execute("ALTER TABLE media_items ADD COLUMN language TEXT")
+            if "has_thumb" not in cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN has_thumb INTEGER NOT NULL DEFAULT 0")
             conn.commit()
 
     def clear_demo_items(self) -> int:
@@ -388,6 +404,8 @@ class Database:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
             if "language" not in cols:
                 conn.execute("ALTER TABLE media_items ADD COLUMN language TEXT")
+            if "has_thumb" not in cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN has_thumb INTEGER NOT NULL DEFAULT 0")
             conn.commit()
             return cur.rowcount
 
