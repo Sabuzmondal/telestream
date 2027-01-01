@@ -7,7 +7,7 @@
     view: "home",
     search: "",
     genre: "",
-    library: { hero: null, recent: [], movies: [], shows: [], genres: [], stats: {}, is_demo: false },
+    library: { hero: null, top10: [], recent: [], movies: [], shows: [], genres: [], stats: {}, is_demo: false },
     status: null,
     currentItem: null,
     currentShow: null,
@@ -344,6 +344,9 @@
     const resPill = entry.quality
       ? `<span class="badge badge-res">${esc(entry.quality)}</span>`
       : "";
+    const ratingPill = entry.rating
+      ? `<span class="badge badge-rating">★ ${esc(entry.rating)}</span>`
+      : "";
 
     let progressBar = "";
     const prog = entry.seasons ? getShowLatestProgress(entry) : (entry.id ? getProgress(entry.id) : null);
@@ -363,10 +366,53 @@
     return `
       <div class="poster-wrap">
         ${inner}
+        ${ratingPill ? `<div class="poster-rating-corner">${ratingPill}</div>` : ""}
         <div class="poster-res-corner">${resPill}</div>
         ${progressBar}
       </div>
     `;
+  }
+
+  function renderTop10Row(entries) {
+    const sec = document.createElement("section");
+    sec.className = "shelf";
+    sec.innerHTML = `<div class="shelf-header"><h2 class="shelf-title">Top 10 in Your Library</h2></div>`;
+
+    const rowOuter = document.createElement("div");
+    rowOuter.className = "row-wrap";
+    const wrap = document.createElement("div");
+    wrap.className = "card-row top10-row";
+
+    entries.forEach((entry, idx) => {
+      const holder = document.createElement("div");
+      holder.className = "top10-card-wrap";
+      const rank = document.createElement("span");
+      rank.className = "top10-rank";
+      rank.textContent = String(idx + 1);
+      holder.appendChild(rank);
+      holder.appendChild(entry.seasons ? renderShowCard(entry) : renderMovieCard(entry));
+      wrap.appendChild(holder);
+    });
+
+    const prevBtn = document.createElement("button");
+    prevBtn.className = "slide-btn prev";
+    prevBtn.type = "button";
+    prevBtn.setAttribute("aria-label", "Slide Top 10 left");
+    prevBtn.textContent = "‹";
+    prevBtn.addEventListener("click", () => wrap.scrollBy({ left: -Math.max(400, wrap.clientWidth * 0.78), behavior: "smooth" }));
+
+    const nextBtn = document.createElement("button");
+    nextBtn.className = "slide-btn next";
+    nextBtn.type = "button";
+    nextBtn.setAttribute("aria-label", "Slide Top 10 right");
+    nextBtn.textContent = "›";
+    nextBtn.addEventListener("click", () => wrap.scrollBy({ left: Math.max(400, wrap.clientWidth * 0.78), behavior: "smooth" }));
+
+    rowOuter.appendChild(prevBtn);
+    rowOuter.appendChild(wrap);
+    rowOuter.appendChild(nextBtn);
+    sec.appendChild(rowOuter);
+    return sec;
   }
 
   function renderMovieCard(item, directResume = false) {
@@ -454,8 +500,9 @@
 
     const badges = [];
     if (h.is_demo) badges.push(`<span class="badge badge-warn">Demo</span>`);
+    if (h.rating) badges.push(`<span class="badge badge-rating">★ ${esc(h.rating)}</span>`);
     cleanMetaParts(h, true).forEach((part, idx) => {
-      badges.push(`<span class="badge ${idx === 0 ? "badge-accent" : ""}">${esc(part)}</span>`);
+      badges.push(`<span class="badge ${idx === 0 && !h.rating ? "badge-accent" : ""}">${esc(part)}</span>`);
     });
     $("hero-badges").innerHTML = badges.join("");
 
@@ -652,19 +699,40 @@
       return;
     }
 
-    // Home view
+    // Home view (Apple TV / Netflix Glass Shelves)
     const resumeItems = getResumeItems();
     if (resumeItems.length) {
       area.appendChild(makeShelf("Continue Watching", resumeItems.map((i) => renderMovieCard(i, true)), "row"));
     }
+    if (state.library.top10 && state.library.top10.length >= 3) {
+      area.appendChild(renderTop10Row(state.library.top10));
+    }
     if (state.library.movies.length) {
-      area.appendChild(makeShelf("Movies", state.library.movies.slice(0, 24).map(renderMovieCard), "row", "movies"));
+      area.appendChild(makeShelf("Movies", state.library.movies.slice(0, 24).map((m) => renderMovieCard(m)), "row", "movies"));
     }
     if (state.library.shows.length) {
-      area.appendChild(makeShelf("TV Shows", state.library.shows.slice(0, 24).map(renderShowCard), "row", "shows"));
+      area.appendChild(makeShelf("TV Shows", state.library.shows.slice(0, 24).map((s) => renderShowCard(s)), "row", "shows"));
+    }
+    // Smart language shelves
+    const langMatch = (item, re) => re.test(String(item.language || ""));
+    const hindi = state.library.movies.filter((m) => langMatch(m, /\bhindi\b/i)).slice(0, 20);
+    if (hindi.length >= 4) {
+      area.appendChild(makeShelf("Hindi Movies", hindi.map((m) => renderMovieCard(m)), "row", "movies"));
+    }
+    const bengali = state.library.movies.filter((m) => langMatch(m, /\bbengali\b/i)).slice(0, 20);
+    if (bengali.length >= 3) {
+      area.appendChild(makeShelf("Bengali Movies", bengali.map((m) => renderMovieCard(m)), "row", "movies"));
+    }
+    const south = state.library.movies.filter((m) => langMatch(m, /\b(telugu|tamil|malayalam|kannada)\b/i)).slice(0, 20);
+    if (south.length >= 3) {
+      area.appendChild(makeShelf("South Hits", south.map((m) => renderMovieCard(m)), "row", "movies"));
+    }
+    const english = state.library.movies.filter((m) => langMatch(m, /\benglish\b/i)).slice(0, 20);
+    if (english.length >= 3) {
+      area.appendChild(makeShelf("English Picks", english.map((m) => renderMovieCard(m)), "row", "movies"));
     }
     if (state.library.recent.length) {
-      area.appendChild(makeShelf("Recently Added", state.library.recent.map(renderMovieCard), "grid", "recent"));
+      area.appendChild(makeShelf("Recently Added", state.library.recent.map((r) => renderMovieCard(r)), "grid", "recent"));
     }
 
     if (!state.library.movies.length && !state.library.shows.length) {

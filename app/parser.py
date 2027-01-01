@@ -13,10 +13,18 @@ PREFIX_TAG_RE = re.compile(
     r"telegram\s*@\S+|"
     r"@[\w.-]+|"
     r"\[[^\]]{1,24}\]|"
+    r"cinedoze(?:\s+com)?|"
+    r"mlsbd(?:\s+shop)?|"
+    r"moviesadda24\s*7|"
     r"filmy4cab(?:\s+in)?|"
     r"hdhub4u(?:\s+tv)?|"
+    r"villa\s+original|"
+    r"rokom|"
+    r"hdt|"
     r"msz|"
-    r"[~•|–—-]+"
+    r"mm(?=\s)|"
+    r"hub\s*\||"
+    r"[~•|｜–—-]+"
     r")[\s._-]*",
     re.IGNORECASE,
 )
@@ -24,7 +32,7 @@ PREFIX_TAG_RE = re.compile(
 # Noise tokens marking the start of release/encoding metadata
 NOISE_TOKENS = re.compile(
     r"\b("
-    r"2160p|1080p|720p|480p|360p|4k|uhd|hdr|hdr10|dv|dovi|dolby|"
+    r"2160p|1080p|720p|640p|480p|360p|4k|uhd|hdr|hdr10|dv|dovi|dolby|"
     r"bluray|blu-ray|bdrip|brrip|web-?dl|webrip|web\s+dl|hdtv|dvdrip|hdrip|hdtc|hdts|camrip|predvd|remux|imax|"
     r"x264|x265|h\s*264|h\s*265|hevc|avc|av1|xvid|divx|10bit|8bit|"
     r"aac|aac2|ac3|eac3|ddp?5|dd5|dd|dts|truehd|atmos|flac|mp3|opus|"
@@ -138,11 +146,13 @@ def _extract_language(text: str) -> Optional[str]:
 
 def _clean_title(raw: str) -> str:
     text = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", raw)
-    text = text.replace(":", ": ")
+    # Strip YouTube-style "｜ Full Film ｜ Cast..." tails
+    text = re.split(r"[|｜]\s*(?:full\s+(?:film|movie)|official|trailer)", text, flags=re.IGNORECASE)[0]
+    text = re.sub(r"\s*:\s*", ": ", text)
     # Collapse spaced acronyms like "K G F" -> "KGF"
     text = re.sub(r"\b([A-Z])\s+([A-Z])\s+([A-Z])\b", r"\1\2\3", text)
-    text = re.sub(r"[-–—~]+", " ", text)
-    text = re.sub(r"\s+", " ", text).strip(" -_.~:|()[]")
+    text = re.sub(r"[-–—~|｜]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" -_.~:|｜()[]")
     return text or "Untitled"
 
 

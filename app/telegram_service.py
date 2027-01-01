@@ -183,6 +183,7 @@ class TelegramService:
                     logger.debug("Bot entity pre-warm skipped: %s", exc)
 
     async def stop(self) -> None:
+        await self.tmdb.close()
         clients: List[TelegramClient] = []
         if self.user_client:
             clients.append(self.user_client)

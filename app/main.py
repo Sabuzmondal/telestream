@@ -329,16 +329,46 @@ async def get_library(request: Request) -> Dict[str, Any]:
         }
     )
 
+    # Pick the richest title for the cinematic Hero (prefer real TMDB backdrop + rating)
     hero: Optional[Dict[str, Any]] = None
-    if movies:
-        hero = next((m for m in movies if m.get("backdrop_url")), movies[0])
-        hero = {"kind": "movie", **hero}
-    elif shows:
-        s0 = shows[0]
-        hero = {"kind": "tv", **s0}
+    hero_candidates = [{"kind": "movie", **m} for m in movies] + [{"kind": "tv", **s} for s in shows]
+    if hero_candidates:
+        hero = max(
+            hero_candidates,
+            key=lambda x: (
+                1 if x.get("backdrop_url") else 0,
+                1 if x.get("poster_url") else 0,
+                1 if x.get("thumb_path") else 0,
+                float(x.get("rating") or 0),
+                int(x.get("year") or 0),
+            ),
+        )
+
+    # Top 10 ranked unique titles (sorted by TMDB rating, then poster/quality/year)
+    seen_titles = set()
+    ranked_pool = sorted(
+        hero_candidates,
+        key=lambda x: (
+            float(x.get("rating") or 0),
+            1 if x.get("poster_url") else 0,
+            1 if x.get("quality") in {"4K", "1080p"} else 0,
+            int(x.get("year") or 0),
+        ),
+        reverse=True,
+    )
+    top10: List[Dict[str, Any]] = []
+    for entry in ranked_pool:
+        key = str(entry.get("title") or "").strip().lower()
+        if not key or key in seen_titles:
+            continue
+        seen_titles.add(key)
+        top10.append(entry)
+        if len(top10) >= 10:
+            break
 
     return {
         "hero": hero,
+        "top10": top10,
         "recent": all_items[:16],
         "movies": movies,
         "shows": shows,
