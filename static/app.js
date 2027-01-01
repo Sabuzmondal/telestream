@@ -23,7 +23,30 @@
     osdTimer: null,
     toastTimer: null,
     saveTimer: null,
+    closingFromPop: false,
+    modalHistoryDepth: 0,
   };
+
+  function pushModalState(name) {
+    try {
+      window.history.pushState({ telestreamModal: name }, "");
+      state.modalHistoryDepth += 1;
+    } catch {
+      // ignore
+    }
+  }
+
+  function popModalState() {
+    if (state.closingFromPop) return;
+    if (state.modalHistoryDepth > 0) {
+      state.modalHistoryDepth -= 1;
+      try {
+        window.history.back();
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   const ASPECT_MODES = [
     { label: "Fit", cls: "aspect-fit" },
@@ -247,6 +270,7 @@
       : "Add your Telegram keys in Environment Variables and restart.";
 
     $("setup-modal").classList.remove("hidden");
+    pushModalState("setup");
   }
 
   async function triggerSync(fullRescan = false) {
@@ -704,6 +728,7 @@
 
     $("detail-episodes-section").classList.add("hidden");
     $("detail-modal").classList.remove("hidden");
+    pushModalState("detail");
   }
 
   function openShowDetail(show) {
@@ -794,10 +819,15 @@
     }
 
     $("detail-modal").classList.remove("hidden");
+    pushModalState("detail");
   }
 
-  function closeModal(id) {
-    $(id).classList.add("hidden");
+  function closeModal(id, fromPop = false) {
+    const isFromPop = fromPop === true;
+    const el = $(id);
+    const wasOpen = el && !el.classList.contains("hidden");
+    el?.classList.add("hidden");
+    if (wasOpen && !isFromPop) popModalState();
   }
 
   function formatClock(sec) {
@@ -986,6 +1016,25 @@
     }
   }
 
+  const isIOS =
+    /iPad|iPhone|iPod/.test(navigator.userAgent || "") ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  function getVlcAppUrl(streamUrl) {
+    if (!streamUrl) return "#";
+    // Official VLC for iOS/iPadOS deep link; standard vlc:// scheme on Android
+    if (isIOS) {
+      return `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}`;
+    }
+    return `vlc://${streamUrl}`;
+  }
+
+  function isSafariUnsupportedContainer(item) {
+    const ext = String(item?.container || "").toUpperCase();
+    const mime = String(item?.mime_type || "").toLowerCase();
+    return ext === "MKV" || ext === "AVI" || mime.includes("matroska") || mime.includes("msvideo");
+  }
+
   // ---------- VLC-Style Video Player ----------
   function playItem(item, queue = [], index = -1) {
     if (item.is_demo) {
@@ -994,7 +1043,7 @@
       return;
     }
 
-    closeModal("detail-modal");
+    closeModal("detail-modal", true);
     clearCustomSubtitles();
     closePlayerMenus();
     state.currentItem = item;
@@ -1006,7 +1055,7 @@
 
     const vlcAppLink = $("player-error-vlc-app");
     if (vlcAppLink && item.stream_url) {
-      vlcAppLink.href = `vlc://${item.stream_url}`;
+      vlcAppLink.href = getVlcAppUrl(item.stream_url);
     }
 
     const modal = $("player-modal");
@@ -1032,6 +1081,26 @@
     $("ctrl-next").classList.toggle("hidden", !hasNext);
 
     modal.classList.remove("hidden");
+    if (state.modalHistoryDepth > 0) {
+      try {
+        window.history.replaceState({ telestreamModal: "player" }, "");
+      } catch {
+        // ignore
+      }
+    } else {
+      pushModalState("player");
+    }
+
+    // On iPhone/iPad Safari only: skip infinite spinner for MKV/AVI and offer instant VLC launch
+    if (isIOS && isSafariUnsupportedContainer(item)) {
+      $("player-spinner").classList.add("hidden");
+      $("player-center-play").classList.add("hidden");
+      $("player-error-title").textContent = `iPhone Safari can't play ${item.container || "MKV"}`;
+      $("player-error-desc").textContent =
+        "MP4 movies play right inside Safari. For MKV files, tap Open in VLC App (free on App Store) for instant playback with sound & subtitles.";
+      $("player-error").classList.remove("hidden");
+      return;
+    }
     video.src = item.stream_path;
     video.load();
     // Start playback directly inside user tap gesture so mobile Chrome/Safari allow autoplay
@@ -1064,7 +1133,8 @@
     }, 5000);
   }
 
-  function closePlayer() {
+  function closePlayer(fromPop = false) {
+    const isFromPop = fromPop === true;
     const video = $("video-player");
     if (state.currentItem && video.duration) {
       saveProgress(state.currentItem, video.currentTime, video.duration);
@@ -1080,7 +1150,9 @@
     video.removeAttribute("src");
     video.load();
     $("player-spinner").classList.add("hidden");
+    const wasOpen = !$("player-modal").classList.contains("hidden");
     $("player-modal").classList.add("hidden");
+    if (wasOpen && !isFromPop) popModalState();
     renderApp();
   }
 
@@ -1098,12 +1170,27 @@
     }
   }
 
+  // Handle Smart TV remote Back / Return button via browser history
+  window.addEventListener("popstate", () => {
+    state.closingFromPop = true;
+    state.modalHistoryDepth = Math.max(0, state.modalHistoryDepth - 1);
+    if (!$("player-modal").classList.contains("hidden")) {
+      closePlayer(true);
+    } else if (!$("detail-modal").classList.contains("hidden")) {
+      closeModal("detail-modal", true);
+    } else if (!$("setup-modal").classList.contains("hidden")) {
+      closeModal("setup-modal", true);
+    }
+    state.closingFromPop = false;
+  });
+
   // ---------- Keyboard / VLC Hotkeys ----------
   document.addEventListener("keydown", (e) => {
+    const isTvBack = e.key === "Escape" || e.keyCode === 10009 || e.keyCode === 461;
     const playerOpen = !$("player-modal").classList.contains("hidden");
     if (playerOpen) {
       const video = $("video-player");
-      if (e.key === "Escape") {
+      if (isTvBack) {
         e.preventDefault();
         if (!$("speed-menu").classList.contains("hidden") || !$("sub-menu").classList.contains("hidden")) {
           closePlayerMenus();
@@ -1159,7 +1246,8 @@
       return;
     }
 
-    if (e.key === "Escape") {
+    if (isTvBack) {
+      e.preventDefault();
       if (!$("detail-modal").classList.contains("hidden")) closeModal("detail-modal");
       else if (!$("setup-modal").classList.contains("hidden")) closeModal("setup-modal");
     }
