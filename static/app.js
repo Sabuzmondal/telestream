@@ -1034,6 +1034,8 @@
     modal.classList.remove("hidden");
     video.src = item.stream_path;
     video.load();
+    // Start playback directly inside user tap gesture so mobile Chrome/Safari allow autoplay
+    video.play().catch(() => syncPlayIcons());
     syncPlayIcons();
     syncVolumeIcons();
     updateSeekUI();
@@ -1371,6 +1373,28 @@
       if (state.isSeeking) applySeekClientX(e.clientX);
     });
     window.addEventListener("mouseup", () => {
+      state.isSeeking = false;
+    });
+    // Touch scrubbing for mobile phones/tablets (does not affect desktop/TV)
+    seekWrap.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!e.touches.length) return;
+        state.isSeeking = true;
+        applySeekClientX(e.touches[0].clientX);
+        wakePlayerUI();
+      },
+      { passive: true }
+    );
+    seekWrap.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!state.isSeeking || !e.touches.length) return;
+        applySeekClientX(e.touches[0].clientX);
+      },
+      { passive: true }
+    );
+    seekWrap.addEventListener("touchend", () => {
       state.isSeeking = false;
     });
 

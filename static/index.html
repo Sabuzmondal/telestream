@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TeleStream — Personal TV &amp; Movie Streaming</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=2" />
 </head>
 <body>
   <!-- PIN Lock Overlay -->
@@ -137,7 +137,7 @@
     </div>
 
     <div class="player-stage" id="player-stage">
-      <video id="video-player" playsinline preload="auto" class="aspect-fit"></video>
+      <video id="video-player" playsinline webkit-playsinline preload="auto" class="aspect-fit"></video>
 
       <!-- Hidden local subtitle (.srt / .vtt) picker -->
       <input id="subtitle-file-input" type="file" accept=".srt,.vtt" class="hidden" />
@@ -289,6 +289,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>
