@@ -4,13 +4,16 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import os
 import re
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -65,9 +68,16 @@ def make_playlist_token() -> str:
 def is_cookie_valid(request: Request) -> bool:
     if not settings.auth_required:
         return True
-    token = request.cookies.get(AUTH_COOKIE, "")
     expected = make_session_token()
-    return hmac.compare_digest(token, expected)
+    cookie_tok = request.cookies.get(AUTH_COOKIE, "")
+    if cookie_tok and hmac.compare_digest(cookie_tok, expected):
+        return True
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        bearer_tok = auth_header[7:].strip()
+        if bearer_tok and hmac.compare_digest(bearer_tok, expected):
+            return True
+    return False
 
 
 def require_auth(request: Request) -> None:
@@ -98,15 +108,18 @@ def get_base_url(request: Request) -> str:
 def attach_stream_urls(item: Dict[str, Any], base_url: str) -> Dict[str, Any]:
     out = dict(item)
     rel = f"/api/stream/{item['id']}"
+    aac_rel = f"/api/stream/{item['id']}/aac"
     thumb_rel: Optional[str] = None
     if not item.get("is_demo") and item.get("has_thumb"):
         thumb_rel = f"/api/thumb/{item['id']}"
     if settings.auth_required:
         tok = make_stream_token(int(item["id"]))
         rel = f"{rel}?token={tok}"
+        aac_rel = f"{aac_rel}?token={tok}"
         if thumb_rel:
             thumb_rel = f"{thumb_rel}?token={tok}"
     out["stream_path"] = rel
+    out["aac_stream_path"] = aac_rel
     out["stream_url"] = f"{base_url.rstrip('/')}{rel}"
     out["thumb_path"] = thumb_rel
     return out
@@ -198,6 +211,16 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="TeleStream", version="1.0.0", lifespan=lifespan)
 
+# Allow packaged Smart TV apps (e.g. Samsung Tizen file:// origin) to call the API with Bearer token auth
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "HEAD", "OPTIONS"],
+    allow_headers=["*"],
+    expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Type"],
+)
+
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -242,17 +265,18 @@ async def auth_status(request: Request) -> Dict[str, Any]:
 @app.post("/api/auth/login")
 async def auth_login(body: LoginBody, response: Response) -> Dict[str, Any]:
     if not settings.auth_required:
-        return {"ok": True, "authenticated": True}
+        return {"ok": True, "authenticated": True, "session_token": ""}
     if not hmac.compare_digest(body.pin.strip(), settings.access_pin):
         raise HTTPException(status_code=403, detail="Incorrect PIN.")
+    token = make_session_token()
     response.set_cookie(
         key=AUTH_COOKIE,
-        value=make_session_token(),
+        value=token,
         httponly=True,
         samesite="lax",
         max_age=60 * 60 * 24 * 30,
     )
-    return {"ok": True, "authenticated": True}
+    return {"ok": True, "authenticated": True, "session_token": token}
 
 
 @app.post("/api/auth/logout")
@@ -437,6 +461,103 @@ async def get_thumbnail(item_id: int) -> Response:
 # ---------------------------------------------------------------------------
 
 
+@app.get(
+    "/api/stream/{item_id}/aac",
+    dependencies=[Depends(require_stream_auth)],
+)
+async def stream_media_aac(
+    item_id: int,
+    request: Request,
+    start: float = Query(0.0, ge=0.0),
+) -> Response:
+    """Copy video stream unchanged and transcode AC3/DD5.1/EAC3/DTS audio -> stereo AAC for silent browser movies."""
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(
+            status_code=503,
+            detail="FFmpeg is not installed on this server. Redeploy with updated Dockerfile or use VLC.",
+        )
+
+    item = db.get_item(item_id)
+    if not item or item.get("is_demo"):
+        raise HTTPException(status_code=404, detail="Media item not found.")
+    if not telegram.connected:
+        raise HTTPException(status_code=503, detail="Telegram streaming backend is not connected.")
+
+    listen_port = int(os.getenv("PORT", str(settings.port)) or settings.port)
+    src_url = f"http://127.0.0.1:{listen_port}/api/stream/{item_id}"
+    if settings.auth_required:
+        src_url = f"{src_url}?token={make_stream_token(item_id)}"
+
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+    ]
+    if start > 0.5:
+        cmd.extend(["-ss", f"{start:.2f}"])
+    cmd.extend([
+        "-i",
+        src_url,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-ac",
+        "2",
+        "-b:a",
+        "128k",
+        "-f",
+        "mp4",
+        "-movflags",
+        "frag_keyframe+empty_moov+default_base_moof",
+        "pipe:1",
+    ])
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    async def aac_iterator():
+        try:
+            assert proc.stdout is not None
+            while True:
+                if await request.is_disconnected():
+                    break
+                chunk = await proc.stdout.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await proc.wait()
+                except Exception:
+                    pass
+
+    return StreamingResponse(
+        aac_iterator(),
+        media_type="video/mp4",
+        headers={
+            "Content-Type": "video/mp4",
+            "Cache-Control": "no-store",
+            "Content-Disposition": safe_content_disposition(
+                f"{item.get('title') or 'video'}.mp4"
+            ),
+        },
+    )
+
+
 @app.api_route(
     "/api/stream/{item_id}",
     methods=["GET", "HEAD"],
@@ -485,13 +606,20 @@ async def stream_media(item_id: int, request: Request) -> Response:
         return Response(status_code=status_code, headers=headers)
 
     async def body_iterator():
-        async for chunk in telegram.stream_range(
+        stream = telegram.stream_range(
             chat_id=int(item["chat_id"]),
             message_id=int(item["message_id"]),
             start=start,
             end=end,
-        ):
-            yield chunk
+        )
+        try:
+            async for chunk in stream:
+                # Immediately abort the old Telegram download if the TV seeks or disconnects
+                if await request.is_disconnected():
+                    break
+                yield chunk
+        finally:
+            await stream.aclose()
 
     return StreamingResponse(
         body_iterator(),

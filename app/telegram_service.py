@@ -406,28 +406,35 @@ class TelegramService:
         if not self.connected:
             raise RuntimeError("Telegram is not connected.")
 
-        chunk_size = self.settings.chunk_size  # multiple of 4096, max 524288
+        fast_chunk = 131072  # 128 KB for snappy first chunk after seek
+        bulk_chunk = self.settings.chunk_size  # 512 KB for steady throughput
         client = await self._pick_stream_client()
         pos = start
         total_remaining = end - start + 1
         refreshed = False
+        first_read = True
         retries = 0
         max_retries = 6
 
         while total_remaining > 0:
-            aligned_offset = (pos // chunk_size) * chunk_size
+            # Use a small 128 KB aligned read first so seeking starts fast, then switch to 512 KB
+            req_size = fast_chunk if (first_read and bulk_chunk > fast_chunk) else bulk_chunk
+            aligned_offset = (pos // req_size) * req_size
             skip = pos - aligned_offset
             sent_this_pass = 0
+            switched_to_bulk = False
+            dl_iter = None
 
             try:
                 msg = await self._get_message(client, chat_id, message_id, force_refresh=refreshed)
                 refreshed = False
 
-                async for chunk in client.iter_download(
+                dl_iter = client.iter_download(
                     msg.document,
                     offset=aligned_offset,
-                    request_size=chunk_size,
-                ):
+                    request_size=req_size,
+                )
+                async for chunk in dl_iter:
                     if not chunk:
                         break
                     if skip > 0:
@@ -448,6 +455,15 @@ class TelegramService:
 
                     if total_remaining <= 0:
                         return
+
+                    # After the quick first 128 KB response lands on a 512 KB boundary, ramp to bulk 512 KB
+                    if first_read and bulk_chunk > fast_chunk and (pos % bulk_chunk == 0):
+                        first_read = False
+                        switched_to_bulk = True
+                        break
+
+                if switched_to_bulk:
+                    continue
 
                 # If Telegram closed the stream early while bytes remain, retry from exact pos
                 if sent_this_pass > 0 and total_remaining > 0 and retries < max_retries:
@@ -495,3 +511,11 @@ class TelegramService:
                     await asyncio.sleep(0.75)
                     continue
                 raise
+            finally:
+                if dl_iter is not None:
+                    aclose = getattr(dl_iter, "aclose", None)
+                    if callable(aclose):
+                        try:
+                            await aclose()
+                        except Exception:
+                            pass

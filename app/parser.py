@@ -54,7 +54,7 @@ SEASON_ONLY_PATTERNS = [
 ]
 
 CODEC_RE = re.compile(r"\b(x265|h\s*265|hevc|av1|x264|h\s*264|avc|xvid|divx)\b", re.IGNORECASE)
-AUDIO_INCOMPAT_RE = re.compile(r"\b(dts|truehd|ac3|eac3|ddp?5|dd5)\b", re.IGNORECASE)
+AUDIO_INCOMPAT_RE = re.compile(r"\b(dts|truehd|ac3|eac3|ddp?5|dd5|ddplus|dd\+)\b", re.IGNORECASE)
 
 # Map regex patterns -> clean display language name (order preserved)
 LANGUAGE_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [

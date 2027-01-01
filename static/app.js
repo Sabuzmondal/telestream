@@ -14,6 +14,7 @@
     currentEpisodeQueue: [],
     currentEpisodeIndex: -1,
     activeStreamUrl: "",
+    aacMode: false,
     networkRetries: 0,
     showRemaining: false,
     aspectIndex: 0,
@@ -1050,8 +1051,16 @@
     state.currentEpisodeQueue = queue;
     state.currentEpisodeIndex = index;
     state.activeStreamUrl = item.stream_url;
+    state.aacMode = false;
     state.networkRetries = 0;
     state.aspectIndex = 0;
+
+    const fixBtn = $("player-fix-audio-btn");
+    if (fixBtn) {
+      fixBtn.textContent = "Fix Sound";
+      fixBtn.classList.remove("btn-primary");
+      fixBtn.classList.add("btn-outline");
+    }
 
     const vlcAppLink = $("player-error-vlc-app");
     if (vlcAppLink && item.stream_url) {
@@ -1315,6 +1324,32 @@
       }
     });
     $("player-copy-url-btn").addEventListener("click", () => copyText(state.activeStreamUrl, "VLC stream URL copied!"));
+    $("player-fix-audio-btn")?.addEventListener("click", () => {
+      const item = state.currentItem;
+      if (!item || !item.aac_stream_path) return;
+      const resumeAt = Math.max(0, Math.floor(video.currentTime || 0));
+      state.aacMode = !state.aacMode;
+      const fixBtn = $("player-fix-audio-btn");
+      $("player-error").classList.add("hidden");
+      $("player-spinner").classList.remove("hidden");
+
+      if (state.aacMode) {
+        const sep = item.aac_stream_path.includes("?") ? "&" : "?";
+        video.src = `${item.aac_stream_path}${sep}start=${resumeAt}`;
+        fixBtn.textContent = "AAC On";
+        fixBtn.classList.remove("btn-outline");
+        fixBtn.classList.add("btn-primary");
+        showOSD("Audio Fix: Stereo AAC");
+      } else {
+        video.src = item.stream_path;
+        fixBtn.textContent = "Fix Sound";
+        fixBtn.classList.remove("btn-primary");
+        fixBtn.classList.add("btn-outline");
+        showOSD("Original Audio");
+      }
+      video.load();
+      video.play().catch(() => syncPlayIcons());
+    });
     $("player-error-copy").addEventListener("click", () => copyText(state.activeStreamUrl, "VLC stream URL copied!"));
 
     $("ctrl-play").addEventListener("click", togglePlay);
@@ -1429,18 +1464,30 @@
       if (!e.target.closest(".ctrl-popover-wrap")) closePlayerMenus();
     });
 
-    // Seek timeline scrub & hover timestamp tooltip
+    // Seek timeline scrub & hover timestamp tooltip (commit seek ONCE on release so we don't spam Telegram)
+    let pendingSeekRatio = null;
     const seekRatio = (clientX) => {
       const rect = seekWrap.getBoundingClientRect();
       return Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
     };
-    const applySeekClientX = (clientX) => {
+    const previewSeekClientX = (clientX) => {
       const r = seekRatio(clientX);
+      pendingSeekRatio = r;
       $("seek-fill").style.width = `${r * 100}%`;
       $("seek-thumb").style.left = `${r * 100}%`;
-      if (Number.isFinite(video.duration) && video.duration > 0) {
-        video.currentTime = r * video.duration;
+      const tip = $("seek-tooltip");
+      tip.style.left = `${r * 100}%`;
+      tip.textContent = Number.isFinite(video.duration) ? formatClock(r * video.duration) : "00:00";
+      tip.classList.remove("hidden");
+    };
+    const commitSeek = () => {
+      if (pendingSeekRatio !== null && Number.isFinite(video.duration) && video.duration > 0) {
+        const target = pendingSeekRatio * video.duration;
+        video.currentTime = target;
+        showOSD(`Seeking ${formatClock(target)}`);
       }
+      pendingSeekRatio = null;
+      state.isSeeking = false;
     };
     seekWrap.addEventListener("mousemove", (e) => {
       const r = seekRatio(e.clientX);
@@ -1448,20 +1495,20 @@
       tip.style.left = `${r * 100}%`;
       tip.textContent = Number.isFinite(video.duration) ? formatClock(r * video.duration) : "00:00";
       tip.classList.remove("hidden");
-      if (state.isSeeking) applySeekClientX(e.clientX);
+      if (state.isSeeking) previewSeekClientX(e.clientX);
     });
     seekWrap.addEventListener("mouseleave", () => {
-      $("seek-tooltip").classList.add("hidden");
+      if (!state.isSeeking) $("seek-tooltip").classList.add("hidden");
     });
     seekWrap.addEventListener("mousedown", (e) => {
       state.isSeeking = true;
-      applySeekClientX(e.clientX);
+      previewSeekClientX(e.clientX);
     });
     window.addEventListener("mousemove", (e) => {
-      if (state.isSeeking) applySeekClientX(e.clientX);
+      if (state.isSeeking) previewSeekClientX(e.clientX);
     });
     window.addEventListener("mouseup", () => {
-      state.isSeeking = false;
+      if (state.isSeeking) commitSeek();
     });
     // Touch scrubbing for mobile phones/tablets (does not affect desktop/TV)
     seekWrap.addEventListener(
@@ -1469,7 +1516,7 @@
       (e) => {
         if (!e.touches.length) return;
         state.isSeeking = true;
-        applySeekClientX(e.touches[0].clientX);
+        previewSeekClientX(e.touches[0].clientX);
         wakePlayerUI();
       },
       { passive: true }
@@ -1478,12 +1525,12 @@
       "touchmove",
       (e) => {
         if (!state.isSeeking || !e.touches.length) return;
-        applySeekClientX(e.touches[0].clientX);
+        previewSeekClientX(e.touches[0].clientX);
       },
       { passive: true }
     );
     seekWrap.addEventListener("touchend", () => {
-      state.isSeeking = false;
+      if (state.isSeeking) commitSeek();
     });
 
     // Video lifecycle events

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TeleStream — Personal TV &amp; Movie Streaming</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
   <!-- PIN Lock Overlay -->
@@ -132,6 +132,7 @@
         <div id="player-subtitle" class="player-subtitle"></div>
       </div>
       <div class="player-top-actions">
+        <button id="player-fix-audio-btn" class="btn btn-sm btn-outline" title="Convert Dolby/AC3/DTS audio to browser-friendly stereo AAC">Fix Sound</button>
         <button id="player-copy-url-btn" class="btn btn-sm btn-outline" title="Copy stream link for VLC / Kodi">VLC Link</button>
       </div>
     </div>
@@ -289,6 +290,6 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>
